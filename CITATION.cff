@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "Threadfin: clone-level analysis of B-cell states from paired single-cell RNA-seq and BCR-seq"
+title: "Threadfin: clone-level representation, spatial V(D)J biology, and statistical inference for single-cell and spatial immune repertoires"
 message: "If you use Threadfin, please cite this repository."
 type: software
 authors:
@@ -10,22 +10,27 @@ url: "https://github.com/Reynold4k/Threadfin"
 repository-code: "https://github.com/Reynold4k/Threadfin"
 doi: 10.5281/zenodo.23824521
 license: MIT
-version: 4.7.0
-date-released: "2026-11-16"
+version: 1.0.0
+date-released: "2026-12-19"
 keywords:
   - single-cell
+  - spatial-transcriptomics
+  - spatial-vdj
   - scRNA-seq
   - BCR
+  - TCR
   - B cell
+  - T cell
   - clonal lineage
   - germinal centre
   - immunology
 abstract: >-
-  Threadfin infers relationships between B-cell clones from paired
-  single-cell RNA and B-cell receptor sequencing. Each clone defined by its
-  receptor is represented by the distribution of transcriptional states among
-  its sampled cells, estimated relative to cells from the same individual or
-  sample and shrunk according to the number of cells sampled. Clones are
-  compared in a clone embedding, whose layout is chosen for each dataset so
-  that continuous populations of clones remain connected, in clonal
-  programmes, and with permutation tests that respect the sampling design.
+  Threadfin infers relationships between immune clones from paired single-cell
+  and spatial V(D)J (BCR/TCR) or lineage-barcoded transcriptomics. Each clone is
+  represented by a hybrid empirical-Bayes shrunken profile combining exact
+  first-moment cell-state coordinates with multi-scale orthogonal random Fourier
+  features relative to cells from the same sample. Clones are compared in
+  auto-tuned Clone UMAP or FeatureMAP-GVA manifolds, stability-tested clonal
+  programmes, gene-attributable interpretability axes, zero-shared-spot spatial
+  co-localization tests, and sample-stratified permutation tests that avoid
+  pseudoreplication.

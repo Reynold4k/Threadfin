@@ -558,7 +558,26 @@ class ThreadfinResult:
         ctx = pp_.get("context_key")
         centring = (f"Each cell's coordinates were centred on the mean of its sampling context ({ctx!r}). " if ctx
                     else "")
-        if pp_.get("representation") == "kernel":
+        if pp_.get("representation") == "hybrid":
+            smooth = int(pp_.get("smooth", 0))
+            scales = pp_.get("orf_scales", [1.0, 0.5])
+            scales_txt = " and ".join(f"{float(s):g}x" for s in scales)
+            text.append(
+                centring
+                + (f"Each cell was averaged with its {smooth} nearest cells (itself included) and " if smooth else "")
+                + "Every clone with at least "
+                f"{pp_.get('min_cells', 2)} cells was described by a hybrid profile combining its exact shrunk "
+                f"mean cell-state coordinates with {pp_.get('n_features', 256)} multi-scale orthogonal random "
+                f"Fourier features (bandwidths {scales_txt} the median cell distance "
+                f"{float(pp_.get('bandwidth', float('nan'))):.3g}; ref. orf; ref. rff; ref. kme), shrunk towards "
+                "the population average by empirical-Bayes best linear unbiased prediction under a random-effects "
+                f"model (ref. searle) and reduced to {pp_.get('n_components', 30)} principal components.")
+            refs["orf"] = ("Yu FX, Suresh AT, Choromanski K, Holtmann-Rice D, Kumar S. Orthogonal random features. "
+                           "NeurIPS 2016.")
+            refs["rff"] = "Rahimi A, Recht B. Random features for large-scale kernel machines. NeurIPS 2007."
+            refs["kme"] = ("Muandet K, Fukumizu K, Sriperumbudur B, Schoelkopf B. Kernel mean embedding of "
+                           "distributions: a review and beyond. Found Trends Mach Learn 2017;10:1-141.")
+        elif pp_.get("representation") == "kernel":
             smooth = int(pp_.get("smooth", 0))
             text.append(
                 centring
@@ -690,7 +709,7 @@ def run(
     clone_key: str = "clone_id",
     basis: str | None = None,
     counts_layer: str | None = None,
-    representation: str = "kernel",
+    representation: str = "hybrid",
     map_n_neighbors: int | str = "auto",
     map_min_dist: float | str = "auto",
     n_perm: int = 200,
@@ -763,10 +782,13 @@ def run(
         only to build the embedding (:func:`threadfin.pp.prepare_embedding`).
     representation
         How each clone is summarised for grouping into programmes:
-        ``"kernel"`` (default; the whole distribution of the clone's cells,
-        so two clones with the same average but different spreads differ)
-        or ``"mean"`` (the clone centroid only). The coherence test always
-        uses clone means.
+        ``"hybrid"`` (default in v1.0; combines exact shrunk first-moment
+        coordinates with multi-scale orthogonal random Fourier features,
+        preserving both exact linear interpretability and bimodal/bridging
+        distribution sensitivity without kNN over-smoothing),
+        ``"kernel"`` (single-scale random Fourier features of smoothed cell
+        states), or ``"mean"`` (shrunk clone centroid only). The coherence
+        test always uses unsmoothed, context-centred cell coordinates.
     map_n_neighbors, map_min_dist
         UMAP settings of the clone map. ``"auto"`` (default) chooses them
         for this dataset by optimisation (:func:`threadfin.tl.tune_clone_map`),
@@ -839,15 +861,15 @@ def run(
     if map_min_dist != "auto" and (isinstance(map_min_dist, bool) or not isinstance(map_min_dist, (int, float, np.number))
                                    or not 0 <= float(map_min_dist) <= 1):
         raise ValueError(f"map_min_dist must be 'auto' or a number between 0 and 1, not {map_min_dist!r}.")
-    if representation not in {"mean", "kernel"}:
-        raise ValueError("representation must be 'mean' or 'kernel'.")
+    if representation not in {"hybrid", "mean", "kernel"}:
+        raise ValueError("representation must be 'hybrid', 'mean', or 'kernel'.")
     if composition_weight not in {"cells", "clones"}:
         raise ValueError(f"composition_weight must be 'cells' or 'clones', not {composition_weight!r}.")
     if sample_key is None and strata_key is None:
         where = f"within each '{donor_key}'" if donor_key is not None else "across all cells"
         warnings.warn(f"No sample_key was given: every clone is compared with all cells, and the coherence test "
                       f"shuffles clone labels {where}. If the cells come from more than one sample or "
-                      "library, pass sample_key (and strata_key, see Tutorial 2, section 5); otherwise "
+                      "library, pass sample_key (and strata_key, see Tutorial 2, Step 2); otherwise "
                       "differences between samples count as clonal.", UserWarning, stacklevel=2)
 
     # Step 1 - clones from receptor sequences (within each donor).
@@ -868,7 +890,7 @@ def run(
             raise ValueError(
                 "No barcode of the receptor data matches adata.obs_names. Check that both use the same barcode "
                 "format; for multi-sample data, harmonise the barcodes first (see "
-                "tutorial 2, section 4: prefix the cell_id column of the contig table)."
+                "Reading Your Data, Section 2B: prefix the cell_id column of the contig table)."
             )
         if donor_key is not None:
             donor_of_cell = pd.Series(adata.obs[donor_key].astype(str).to_numpy(),
@@ -932,11 +954,11 @@ def run(
     # Step 3 - one profile per clone, relative to its own sample
     clone_profiles(adata, clone_key=clone_key, basis=basis, context_key=sample_key,
                    donor_key=donor_key, representation=representation,
-                   random_state=random_state, verbose=verbose)
+                   random_state=random_state, n_jobs=n_jobs, verbose=verbose)
 
     # Step 4 - is clone identity informative at all?
     coherence = clonal_coherence(adata, strata_key=strata_key or sample_key, n_perm=n_perm,
-                                 random_state=random_state, verbose=verbose)
+                                 random_state=random_state, n_jobs=n_jobs, verbose=verbose)
 
     # Step 5 - group clones into programmes (significant splits only), with bootstrap stability
     no_programmes = None

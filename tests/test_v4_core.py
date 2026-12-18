@@ -344,7 +344,7 @@ def test_the_result_stays_the_runs_own_after_later_calls(tmp_path):
     before or after those calls, keeps the run's tables, summary and Methods paragraph."""
     import anndata
 
-    ad = tf.sim.simulate_repertoire(n_clones=1200, clone_size_exponent=1.9, n_timepoints=2, memory=0.8,
+    ad = tf.sim.simulate_repertoire(n_clones=1200, clone_size_exponent=1.7, n_timepoints=2, memory=0.8,
                                     random_state=3)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

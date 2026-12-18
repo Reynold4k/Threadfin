@@ -23,8 +23,8 @@ md(r"""
 
 This notebook is a complete, tested walk-through of Threadfin on real data. It starts from an empty folder,
 downloads a published paired single-cell RNA + B-cell receptor (BCR) sequencing dataset from GEO, builds
-everything Threadfin needs, runs the analysis, and explains every output. If you have never used Threadfin
-— or never analysed B-cell clones — start here.
+everything Threadfin needs, runs the analysis, and explains every output. (If you want a 1-minute simulated
+overview with no download first, see [Tutorial 1](01_getting_started.md); otherwise start right here.)
 
 **The dataset.** Germinal-centre (GC) B cells from ten H2B–mCherry *division-reporter* mice immunised with
 the SARS-CoV-2 receptor-binding domain (RBD), from Merkenschlager *et al.*, *Nature* 2025
@@ -61,76 +61,42 @@ this way, and **what to look for** in the output. Text in *italics* marks things
 md(r"""
 ## Step 0 — Set up the environment (once, in a terminal)
 
-**What.** Create an isolated Python environment with Threadfin, Dandelion (which defines clones from receptor
-sequences) and Jupyter.
+**What.** Create an isolated Python 3.11 environment with Threadfin, Dandelion 0.5.x (for paired-chain clone
+calling) and Jupyter:
 
 ```bash
-# 1. a fresh environment, so nothing else on your computer interferes
 conda create -n threadfin -c conda-forge --override-channels python=3.11 pip -y
 conda activate threadfin
 
-# 2. Threadfin and Dandelion from PyPI, and Jupyter
-pip install "threadfin>=4.6.0" "sc-dandelion==0.5.7" "matplotlib<3.9" jupyterlab ipykernel
-
-# 3. make the environment available as a Jupyter kernel
+pip install "threadfin[dandelion]" jupyterlab ipykernel
 python -m ipykernel install --user --name threadfin --display-name "Python (threadfin)"
 
-# 4. get this notebook (or clone the whole repository: git clone https://github.com/Reynold4k/Threadfin)
 curl -LO https://raw.githubusercontent.com/Reynold4k/Threadfin/main/docs/tutorials/05_end_to_end_tutorial.ipynb
 jupyter lab 05_end_to_end_tutorial.ipynb
 ```
 
-The same environment can be created from [`environment.yml`](environment.yml) instead of steps 1–3:
+Alternatively, create the environment from [`environment.yml`](environment.yml), or install exact locked
+versions for byte-for-byte reproduction of every printed number below via
+[`requirements-lock.txt`](requirements-lock.txt):
 
 ```bash
+# Option A: conda environment from environment.yml
 curl -LO https://raw.githubusercontent.com/Reynold4k/Threadfin/main/docs/tutorials/environment.yml
-conda env create -f environment.yml
-conda activate threadfin
-python -m ipykernel install --user --name threadfin --display-name "Python (threadfin)"
-```
+conda env create -f environment.yml && conda activate threadfin
 
-then step 4.
-
-To reproduce the outputs below exactly, install every package at the version this notebook was executed with
-from [`requirements-lock.txt`](requirements-lock.txt) instead of step 2 (tested on Linux with Python 3.11):
-
-```bash
+# Option B: exact locked package versions (Linux, Python 3.11)
 curl -LO https://raw.githubusercontent.com/Reynold4k/Threadfin/main/docs/tutorials/requirements-lock.txt
 pip install -r requirements-lock.txt
 ```
 
-**Why.**
+**Why.** No GPU, R or compiler is needed. `"threadfin[dandelion]"` automatically installs compatible versions
+of `sc-dandelion<1`, `scanpy`, `pynndescent`, `umap-learn` and `matplotlib`, and Threadfin calls clones under
+`PYTHONHASHSEED=0` in every session so clone IDs never drift across runs. If you already have clone IDs in
+`adata.obs["clone_id"]`, `pip install threadfin` alone is enough. For OS/Python 3.10–3.14 details and troubleshooting,
+see [Compatibility](../COMPATIBILITY.md).
 
-* *An isolated environment* keeps the package versions this tutorial was tested with (listed in the last
-  cell) and keeps Threadfin's dependencies from changing packages that other projects rely on.
-* *`matplotlib<3.9`* keeps the version range used for this tutorial. Dandelion 0.5.7 imports nxviz, which uses
-  `matplotlib.cm.get_cmap`, a function removed in matplotlib 3.9. Importing Threadfin restores it, so with
-  matplotlib 3.9 or later, import Threadfin before Dandelion.
-* *`sc-dandelion==0.5.7`* is the version the tutorial and the manuscript used. Dandelion 1.0 (October 2026)
-  calls clones differently (on these data about 7,200 instead of 8,700 clones), so the numbers below would not
-  match; Threadfin warns when it finds Dandelion 1.x.
-* *Python 3.11* is the version the manuscript analyses used. Threadfin and its Dandelion extra support
-  Python 3.10–3.14.
-* *`--override-channels`* takes every conda package from conda-forge only, so conda never consults Anaconda's
-  own channels (whose terms of service newer conda versions ask you to accept).
-* *Dandelion* is only needed to define clones. If you already have clone ids (one per cell), you can skip it
-  and put them in `adata.obs["clone_id"]`.
-* *Reproducible clone calls need no setting.* Dandelion's clone assignment depends on Python's string-hash
-  seed, which is random in every new Python session; Threadfin calls clones under seed 0 in every session
-  (in a separate Python process when the kernel was not started with `PYTHONHASHSEED=0`), so every run of this
-  notebook gives exactly the numbers shown here.
-* No GPU, R or compiler is needed.
-
-*If `pip install` fails on a cluster, check that you are inside the activated environment (`which python`
-should point into it). If `import dandelion` fails with "cannot import name 'get_cmap'", run
-`import threadfin` before `import dandelion`. If `sc.pp.neighbors` (Step 8) fails with "'csr_array' object has
-no attribute 'getnnz'", the environment has pynndescent 0.7 with a scanpy older than 1.12.5, which cannot read
-its output: run `pip install "pynndescent<0.7"`. Threadfin installs a pair that works, and `import threadfin`
-warns when the installed pair does not.*
-
-**What to look for.** The next cell should print the versions without errors. Its first line,
-`%matplotlib inline`, shows every figure below the cell that draws it: with matplotlib older than 3.9 (the
-version this environment installs), the first figure of a session otherwise appears one cell late, or not at all.
+**What to look for.** The next cell prints package versions without errors (`%matplotlib inline` ensures plots
+render directly below each cell).
 """)
 
 code(r"""
@@ -454,9 +420,9 @@ identical. Clones are called separately within each mouse, and the mouse is writ
 * *85 % junction identity* allows for somatic hypermutation inside the CDR3.
 * *Cells without a heavy chain get no clone.* Dandelion can group cells whose heavy chain was not recovered
   by their light chain alone, but light-chain rearrangements are far less diverse, so such groups join
-  unrelated cells. Threadfin (≥ 4.3.1) leaves these cells without a clone; the log line says how many.
+  unrelated cells. Threadfin leaves these cells without a clone; the log line says how many.
 * *Contig ids that repeat across libraries are renamed.* Cell Ranger names contigs after the barcode, and the
-  same barcode occurs in different tubes, so two cells can have the same contig id. Threadfin (≥ 4.4.0) renames
+  same barcode occurs in different tubes, so two cells can have the same contig id. Threadfin renames
   such contigs after their cell, so Dandelion never mixes the chains of two cells; a log line says how many.
 
 **What to look for.** Most clones are captured as one cell. Threadfin profiles every clone with **at least
@@ -802,28 +768,21 @@ print(sorted(p.name for p in out.iterdir()))
 md(r"""
 ## Step 17 — Where to go next
 
-* [Tutorial 1](01_getting_started.md) runs the same analysis on simulated data in a minute and explains the
-  overview figure; [Tutorial 2](02_your_data.md) starts from Cell Ranger output of your own experiment;
-  [Tutorial 3](03_clone_map.md) explains the clone map and how to check it; [Tutorial 4](04_step_by_step.md)
-  calls each function separately.
-* [Methods](../METHODS.md) gives the statistical model of every step.
-* [`manuscript/`](../../manuscript/README.md) holds every analysis of the manuscript, including this dataset
-  (`manuscript/case_studies/results/mouse_rbd/`), and the benchmark against Clonotrace, clone2vec, Benisse
-  and other tools.
+* **Other tutorials:** [Tutorial 1](01_getting_started.md) (1-minute simulated walkthrough), [Tutorial 2](02_your_data.md) (your own 10x/AIRR data), [Tutorial 3](03_clone_map.md) (clone-map layout and fidelity checks), [Tutorial 4](04_step_by_step.md) (calling each `threadfin.tl` step directly).
+* **Extensions & downstream modules:**
+  * *Heritability, lineage trees & export lag:* `tf.tl.gene_heritability`, `tf.tl.geneset_heritability`, `tf.tl.lineage_heritability` (from Immcantation/Dowser trees), and `tf.tl.export_lag` ([Tutorial 4 §7](04_step_by_step.md#7-beyond-tfrun-advanced-and-specialised-analyses)).
+  * *Custom embeddings, T cells & lineage barcodes:* pass `basis="X_scvi"` (receptor-masked), TCR contigs / `scirpy` objects via `bcr=`, or LARRY/CRISPR clone IDs in `adata.obs["clone_id"]`.
+  * *Cross-cohort projection & spatial V(D)J:* see `StateDensityModel` ([State densities](../STATE_DENSITY.md)) and pair with [`spaclone`](https://github.com/Reynold4k/spaclone) for spatial V(D)J preprocessing and tissue-niche analysis.
+* **Methods & benchmarks:** [Methods](../METHODS.md) and [`manuscript/`](../../manuscript/README.md) (including this dataset's full results in `manuscript/case_studies/results/mouse_rbd/` and the benchmark against `clone2vec`, `Clonotrace`, `Benisse` and `CoNGA`).
 
-**Common questions**
+**Quick troubleshooting**
 
-* *My clone ids do not match my cells.* Barcodes from different libraries must be made unique the same way
-  in the expression and BCR tables (here: the `tube|` prefix).
-* *Threadfin says too few clones have ≥ 2 cells.* Check that clones were called within donors and that the
-  BCR barcodes matched; if your experiment truly sampled few cells per clone, coherence can still be tested
-  but programmes may not be defined.
-* *Which column should be the context (`sample_key`)?* A nuisance variable: the donor, or a technical batch.
-  Never a tissue, time point, sort gate or treatment that you want to compare between clones. When the context
-  is coarser than the units in which cells were sorted and sequenced, name those units as `strata_key`, as in
-  Step 9.
-* *Are programmes cell types?* No. A programme is a group of clones with similar distributions of states; use
-  its stability to decide whether it is reproducible enough to interpret.
+| Symptom | Check / fix |
+|---|---|
+| Clone IDs do not match cells | Apply the exact same library prefix (e.g. `tube\|`) to both GEX `obs_names` and BCR barcodes. |
+| Too few clones with ≥ 2 cells | Confirm clones were called within donors and barcodes matched; coherence still runs even if programmes cannot be defined. |
+| Unsure what to pass to `sample_key` vs `strata_key` | Keep `sample_key` nuisance-only (donor or batch, never a gate/tissue you test) and set `strata_key` to the finest sorting/sequencing unit. |
+| Are programmes cell types? | No — they are groups of clones with similar state distributions; only interpret programmes with bootstrap `stability >= 0.75`. |
 """)
 
 code(r"""

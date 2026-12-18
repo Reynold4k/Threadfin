@@ -1,5 +1,7 @@
 # How Threadfin works
 
+> **New to Threadfin?** Start with the 4-minute plain-English overview in [Background & Why Threadfin](background.md) or [Tutorial 01: Getting Started](tutorials/01_getting_started.md).
+
 This page describes each step of `threadfin.run()` and the matching
 functions in `threadfin.tl`, with the defaults and the reasoning behind them.
 References are listed at the end.
@@ -28,23 +30,23 @@ clones.
 A clone is the family of B cells descended from one V(D)J recombination event — one
 rearrangement of the heavy **and** the light chain. Threadfin delegates clone calling to
 **Dandelion** (a maintained, cited implementation of the paired definition;
-sc-dandelion; Suo et al. 2024), through :func:`threadfin.define_clones_dandelion`: contig-level AIRR tables
-are grouped within each donor with ``dandelion.tl.find_clones`` (default junction identity
+`sc-dandelion`; Suo et al. 2024), through `threadfin.define_clones_dandelion`: contig-level AIRR tables
+are grouped within each donor with `dandelion.tl.find_clones` (default junction identity
 0.85 for BCR and 1.0 for TCR), and the composite heavy+light clone id is returned per cell. Dandelion is an optional
 dependency: only clone calling needs it, and clone ids made by any other caller can be supplied
-directly in ``adata.obs``. Install it with ``pip install "threadfin[dandelion]"`` (Python 3.10–3.14) or
-``pip install "sc-dandelion>=0.5.7,<1"``. Threadfin is validated with Dandelion 0.5.x; Dandelion 1.0 calls clones
-differently. Dandelion 0.5.7 imports nxviz, which uses ``matplotlib.cm.get_cmap``, a function removed in
+directly in `adata.obs`. Install it with `pip install "threadfin[dandelion]"` (Python 3.10–3.14) or
+`pip install "sc-dandelion>=0.5.7,<1"`. Threadfin is validated with Dandelion 0.5.x; Dandelion 1.0 calls clones
+differently. Dandelion 0.5.7 imports nxviz, which uses `matplotlib.cm.get_cmap`, a function removed in
 matplotlib 3.9. Importing Threadfin restores it, so import Threadfin first if you call Dandelion yourself
 with matplotlib 3.9 or later.
 
 Dandelion's assignment depends on Python's string-hash seed (set iteration order). Threadfin calls clones
 under seed 0 in every session, in a separate Python process when Python was not started with
-``PYTHONHASHSEED=0`` (about 2 s more per call). Clone ids are therefore identical run after run, with no setting
-needed. ``hash_seed=None`` (``clone_options={"hash_seed": None}`` in ``tf.run``) keeps the earlier in-session
-behaviour. The seed and whether a separate process was used are recorded as ``ids.attrs["dandelion_hash_seed"]``
-and ``ids.attrs["dandelion_subprocess"]``. After ``tf.run(bcr=...)``, both are in
-``result.settings["clone_calling"]``, and ``result.methods()`` states the seed.
+`PYTHONHASHSEED=0` (about 2 s more per call). Clone ids are therefore identical run after run, with no setting
+needed. `hash_seed=None` (`clone_options={"hash_seed": None}` in `tf.run`) keeps the earlier in-session
+behaviour. The seed and whether a separate process was used are recorded as `ids.attrs["dandelion_hash_seed"]`
+and `ids.attrs["dandelion_subprocess"]`. After `tf.run(bcr=...)`, both are in
+`result.settings["clone_calling"]`, and `result.methods()` states the seed.
 
 *In plain words.* Two cells belong to the same clone when they carry the same heavy-chain and the same
 light-chain rearrangement (same V and J genes, same junction length, junctions ≥ 85 % identical, which

@@ -1,4 +1,4 @@
-"""Threadfin: clone-level analysis of B-cell states from paired scRNA-seq + BCR-seq.
+"""Threadfin: clone-level representation and inference for single-cell and spatial V(D)J repertoires.
 
 Quick start
 -----------
@@ -7,19 +7,25 @@ Quick start
 ...                 donor_key="donor", sample_key="sample")
 >>> print(result.summary())
 
+Spatial V(D)J quick start
+-------------------------
+>>> sp_res = tf.sp.run_spatial(adata, clone_key="clone_id", section_key="section")
+>>> print(sp_res["colocalization"])
+
 Namespaces
 ----------
-``tf.run`` / ``tf.read_bcr``   one-call analysis and BCR reader
-``tf.tl``                      the individual analysis steps
-``tf.pp``                      preprocessing (embedding without IG genes)
-``tf.pl``                      figures
-``tf.sim``                     simulated data with known ground truth
+``tf.run`` / ``tf.read_bcr``   one-call single-cell analysis and BCR reader
+``tf.sp``                      spatial V(D)J biology (co-localization, 3D persistence, tissue bridges)
+``tf.tl``                      individual analysis steps, trajectories, and profile interpretability
+``tf.pp``                      preprocessing (receptor-blind embedding & reference projection)
+``tf.pl``                      publication-ready figures
+``tf.sim``                     simulated repertoires with known ground truth
 
-The v3 functions (``clonotype_recluster``, ``joint_embedding``, ...) remain
+Legacy v3 functions (``clonotype_recluster``, ``joint_embedding``, ...) remain
 importable for backward compatibility.
 """
 
-from . import export, phylo, plotting, pp, reclustering, simulate, tl
+from . import export, interpret, phylo, plotting, pp, reclustering, simulate, spatial, tl, trajectory
 from .dandelion import define_clones_dandelion, read_contigs
 from .api import ThreadfinResult, read_bcr, run
 from .density import DensityResult, StateDensityModel
@@ -28,6 +34,7 @@ from .io import attach_bcr, build_clone_key, read_10x_vdj, read_airr
 
 pl = plotting
 sim = simulate
+sp = spatial
 
 from ._utils import check_neighbour_stack as _check_neighbour_stack  # noqa: E402
 
@@ -43,7 +50,7 @@ from .programs import community_markers, community_score  # noqa: E402
 from .reclustering import reclustering_presets  # noqa: E402
 from .specificity import annotate_specificity, specificity_enrichment  # noqa: E402
 
-__version__ = "4.7.0"
+__version__ = "1.0.0"
 __all__ = [
     "ThreadfinResult",
     "DensityResult",
@@ -53,6 +60,7 @@ __all__ = [
     "define_clones",
     "define_clones_dandelion",
     "export",
+    "interpret",
     "phylo",
     "pl",
     "pp",
@@ -63,7 +71,10 @@ __all__ = [
     "reclustering_presets",
     "run",
     "sim",
+    "sp",
+    "spatial",
     "tl",
+    "trajectory",
     # v3 (legacy)
     "annotate_specificity",
     "bcr_reclustering",

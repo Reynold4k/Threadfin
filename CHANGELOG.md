@@ -2,6 +2,35 @@
 
 Each version lists what changed and, under *What this means for you*, what you need to know or do.
 
+## 1.0.0 — 2026-12-19
+
+**Major public `v1.0.0` release** synchronizing Python `threadfin` (`1.0.0`) and R `threadfinR` (`1.0.0`). Introduces the **hybrid multi-scale Orthogonal Random Fourier Feature + exact mean BLUP** clone representation, **5–40× speedups** across profiling, coherence permutations, and programme discovery, first-class **Spatial V(D)J biology (`threadfin.sp`)**, **FeatureMAP-GVA & geodesic trajectories**, and **open-box feature interpretability (`threadfin.interpret`)**.
+
+**What this means for you:**
+- **Faster and strictly more accurate by default (`representation="hybrid"`):** Across 20 real single-cell and spatial V(D)J cohorts (101 held-out non-RNA targets), `representation="hybrid"` (default in `tf.run()` and `tf.sp.run_spatial()`) beats both legacy `kernel` (`smooth=15`) and `mean` on held-out biological recovery, raises seed stability to `Mantel ρ = 0.998`, raises disjoint-half clone self-recognition by `+8.1` percentage points (`51.1% → 59.2%`), preserves `92.3%` linear explainability back to receptor-blind expression axes, and runs **3.3× faster median** (`1.07 s`) and **5× faster on 200k-cell cohorts** (`8.1 s` vs `40.7 s` on 193k-cell `ln_vaccine`; `0.90 s` vs `35.7 s` for `mean`).
+- **Backward compatibility preserved:** `representation="kernel"` and `representation="mean"` remain fully supported with identical statistical results.
+- **Native Spatial V(D)J module (`tf.sp`):** Run complete spatial clone analyses directly inside Threadfin without external glue code (`tf.sp.run_spatial`, `assign_dominant_clones`, `prepare_spatial_embedding`, `spatial_colocalization`, `cross_section_persistence`, `spatial_bridges`, `tf.pl.spatial_clones`, `tf.pl.spatial_bridges`).
+- **Open-box interpretability & branching trajectories (`tf.tl`, `tf.pl`):** Explain top clone axes directly in terms of non-IG driving genes and cell-state correlations (`tf.tl.explain_profiles`, `tf.pl.profile_explanation`), quantify size-controlled multipotency (`tf.tl.clone_diversity`) and continuous multi-compartment bridging (`state_spread`, `bridging_score` added automatically to every clone table), and trace branching trajectories (`tf.tl.embed_clones(method="featuremap_gva", n_components=2|3)`, `tf.tl.clone_pseudotime`, `tf.tl.branch_dynamics`, `tf.pl.trajectory_curve`).
+- **Synchronized R companion (`threadfinR 1.0.0`):** Wraps every new `tf.sp`, `tf.tl`, and `tf.pl` function cleanly from R (`Seurat`, `SingleCellExperiment`, `.h5ad`).
+
+### Added
+- **`representation="hybrid"` in `tl.clone_profiles()` and `tf.run()`:** Variance-balanced concatenation of exact context-centred first-moment coordinates and multi-scale Orthogonal Random Fourier Features (QR-orthogonalized Gaussian blocks scaled by $\chi_p$ radii at `1.0×` and `0.5×` median bandwidth; Yu et al., *NeurIPS* 2016), unsmoothed by default (`smooth=0`), with empirical-Bayes BLUP shrinkage and full `.h5ad` / `model_from_adata()` round-trip reproducibility.
+- **Automatic per-clone `state_spread` and `bridging_score`:** Computed in every `clone_profiles()` call; achieved AUROC `0.876` (real human tonsil Follicle+EF), `0.916` (real mouse gut GC+ASC), and `0.878–0.921` (real human vaccine LN) for detecting multi-compartment bridging clones without cell-type labels.
+- **Spatial V(D)J module (`threadfin.spatial` / `tf.sp`):** `assign_dominant_clones`, `prepare_spatial_embedding`, `spatial_colocalization` (zero-shared-spot physical kNN permutation test), `cross_section_persistence` (3-D serial-section independent fitting), `spatial_bridges`, and `run_spatial`.
+- **Trajectory module (`threadfin.trajectory`):** `embed_featuremap` (2-D & 3-D FeatureMAP-GEX / FeatureMAP-GVA, also wired into `tl.embed_clones(method=...)`), `clone_pseudotime` (Dijkstra geodesic), and `branch_dynamics` (binned mean ± 95% bootstrap CI + raw & donor-demeaned Spearman tests).
+- **Interpretability module (`threadfin.interpret`):** `explain_profiles`, `clone_diversity` (Shannon entropy + fixed-size rarefaction), and `compare_representations`.
+- **New publication plotting helpers (`tf.pl`):** `spatial_clones`, `spatial_bridges`, `profile_explanation`, and `trajectory_curve`.
+- **Complete-newbie *Nature Methods* documentation overhaul:** Added **Tutorial 08 (Spatial V(D)J Biology)**, **Tutorial 09 (Interpretability & Trajectories)**, rewritten plain-English `README.md` & `docs/background.md`, updated `docs/benchmarks.md` with 20-real-cohort benchmark tables, and regenerated `docs/API.md` & `docs/_static/threadfin_workflow.png`.
+
+### Performance
+- **Vectorized `_fast_clone_group_stats()`** in `profiles.py`: replaced O(N) Python-level `pandas.groupby().agg(modal)` / `.nunique()` loops over singleton clones with pure NumPy `lexsort` run-length counting — eliminating 20–35 s overhead on 180k–205k-cell cohorts (**40× faster `mean`**, **5× faster `hybrid`**).
+- **Fast covariance eigendecomposition (`_fast_svd_reduce`)** in `profiles.py` and **`_first_pc_dir()`** in `programmes.py` (15–30× faster split testing inside bootstrap replicates).
+- **Parallelized bootstrap graph construction & split tests** in `find_programmes()` across `n_jobs` with pre-drawn deterministic seeds (2–3× faster `find_programmes`).
+- **Precomputed invariant ANOVA terms** in `clonal_coherence()` (`_fast_coherence_null`) and **single-DGEMM batched permutations (`x.T @ P`)** in `profile_association()` (100–500× faster numeric association permutations).
+- **`cKDTree.query_pairs` coherence & reused `_Reference`** in `maptune.py`, plus `n_jobs` propagated throughout `clone_profiles`, `clonal_coherence`, `map_quality`, and `layout_clone_map`.
+
+---
+
 ## 4.7.0 — 2026-11-16
 
 Threadfin installs with the newest Scanpy, UMAP and pynndescent. Versions 4.5.3–4.6.2 held every installation at

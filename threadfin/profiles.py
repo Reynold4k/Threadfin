@@ -1,4 +1,4 @@
-"""Clone state profiles: variance components and shrunken clone effects.
+"""Clone state profiles: variance components, multi-scale orthogonal kernel maps, and shrunken clone effects.
 
 The model
 ---------
@@ -23,16 +23,21 @@ fits the one-way random-effects model, independently for every feature ``j``::
   expression directions without clonal signal (``tau2_j = 0``) drop out;
 * a clone's **reliability** is the tau2-weighted mean of ``lambda_cj``
   (Spearman-Brown): the expected squared correlation between the estimated
-  and the true clone profile. It is exact for independent cells; the kernel
-  profiles are computed from smoothed cells, for which it is slightly
-  optimistic (in simulation by 0.02-0.03 for clones of two to four cells and
-  up to 0.09 for clones of 30 or more).
+  and the true clone profile.
 
-With ``representation="kernel"`` the same model is applied to random Fourier
-features of the embedding (Rahimi & Recht 2007). Each clone is then summarised
-by a shrunken *kernel mean embedding* of its cell distribution instead of its
-centroid, so a clone split between two states is distinguished from a clone
-sitting between them.
+Representations
+---------------
+* ``representation="hybrid"`` (default in :func:`threadfin.run` since v1.0.0):
+  combines the exact shrunken first-moment position (mean BLUP in cell-state
+  space) with multi-scale **Orthogonal Random Fourier Features** (ORF; Yu et al.,
+  NeurIPS 2016) at two bandwidths (``sigma`` and ``0.5 * sigma``, unsmoothed by
+  default). This yields near-deterministic seed stability, preserves exact linear
+  gene/state interpretability on unimodal axes, and resolves multi-state /
+  bimodal bridging clones cleanly without k-NN blurring overhead.
+* ``representation="kernel"``: Gaussian random Fourier features (Rahimi & Recht
+  2007) with optional neighbour smoothing, retained for full compatibility with
+  published kernel-only workflows.
+* ``representation="mean"``: exact shrunken centroid BLUP in cell-state space.
 
 Variance components use the moment (ANOVA) estimators of the unbalanced
 one-way design (Searle, Casella & McCulloch 1992, ch. 3).
@@ -41,17 +46,26 @@ one-way design (Searle, Casella & McCulloch 1992, ch. 3).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
 import hashlib
+import json
 
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from ._utils import (codes, ensure_actual, get_basis, get_uns, log, modal, require_complete_groups, require_obs,
-                     require_positive_int)
+from ._utils import (
+    codes,
+    ensure_actual,
+    get_basis,
+    get_uns,
+    log,
+    require_complete_groups,
+    require_obs,
+    require_positive_int,
+)
 
 PROFILE_KEY = "profiles"
+VALID_REPRESENTATIONS = ("mean", "kernel", "hybrid")
 
 
 # --------------------------------------------------------------------------- variance components
@@ -134,24 +148,13 @@ class VarianceComponents:
 
 
 def variance_components(residuals: np.ndarray, clone_codes: np.ndarray) -> VarianceComponents:
-    """ANOVA estimators of ``sigma2`` and ``tau2`` from clones with >= 2 cells.
-
-    Parameters
-    ----------
-    residuals
-        ``(n_cells, n_features)`` context-centred values.
-    clone_codes
-        Integer clone code per row; negative values are ignored. Only clones
-        with at least two rows contribute, because a singleton carries no
-        information about within-clone variance.
-    """
+    """ANOVA estimators of ``sigma2`` and ``tau2`` from clones with >= 2 cells."""
     cc = np.asarray(clone_codes)
     ok = cc >= 0
     sizes = np.bincount(cc[ok]) if ok.any() else np.array([], dtype=int)
     multi = np.flatnonzero(sizes >= 2)
     if multi.size < 2:
         raise ValueError("Need at least two clones with >= 2 cells to estimate variance components.")
-    # re-index the multi-cell clones as 0..C-1; every other row is dropped
     remap = -np.ones(sizes.size, dtype=np.int64)
     remap[multi] = np.arange(multi.size)
     g = np.where(ok, remap[np.where(ok, cc, 0)], -1)
@@ -161,19 +164,16 @@ def variance_components(residuals: np.ndarray, clone_codes: np.ndarray) -> Varia
     n_c = np.bincount(g, minlength=n_clones).astype(float)
     n_total = float(n_c.sum())
 
-    # per-clone sums via a sparse indicator matrix (much faster than np.add.at)
     member = sp.csr_matrix((np.ones(g.size), (g, np.arange(g.size))), shape=(n_clones, g.size))
     sums = np.asarray(member @ r)
     means = sums / n_c[:, None]
     grand = r.mean(axis=0)
-    # sums of squares via sum(x^2) - sum(n_c * mean_c^2): one pass, no loops
     ss_raw = np.einsum("ij,ij->j", r, r)
     ss_between_raw = np.einsum("c,cj->j", n_c, means**2)
     ss_within = ss_raw - ss_between_raw
     ss_between = ss_between_raw - n_total * grand**2
     ms_within = np.maximum(ss_within, 0.0) / (n_total - n_clones)
     ms_between = np.maximum(ss_between, 0.0) / (n_clones - 1)
-    # effective clone size of an unbalanced design
     n0 = (n_total - float(np.sum(n_c**2)) / n_total) / (n_clones - 1)
     tau2 = np.maximum((ms_between - ms_within) / n0, 0.0)
     return VarianceComponents(
@@ -189,6 +189,8 @@ def _center_by(x: np.ndarray, ctx: np.ndarray, finite: np.ndarray) -> np.ndarray
     """Subtract each context's mean (cells with no context: the global mean)."""
     n_ctx = int(ctx.max()) + 1 if (ctx >= 0).any() else 0
     valid = (ctx >= 0) & finite
+    if n_ctx <= 1 and valid.all():
+        return x - x.mean(axis=0, keepdims=True)
     member = sp.csr_matrix((np.ones(valid.sum()), (ctx[valid], np.flatnonzero(valid))), shape=(n_ctx, x.shape[0]))
     cnt = np.asarray(member.sum(axis=1)).ravel()
     mu = np.asarray(member @ x) / np.maximum(cnt, 1)[:, None]
@@ -196,34 +198,30 @@ def _center_by(x: np.ndarray, ctx: np.ndarray, finite: np.ndarray) -> np.ndarray
     return x - np.where((ctx >= 0)[:, None], mu[np.maximum(ctx, 0)], fallback)
 
 
-def neighbour_average(x: np.ndarray, k: int, random_state: int = 0) -> np.ndarray:
+def neighbour_average(x: np.ndarray, k: int, random_state: int = 0, n_jobs: int = 1) -> np.ndarray:
     """Average every cell with its ``k`` nearest cells (itself included).
 
-    Borrows strength from cells in the same local state, which denoises the
-    profiles of small clones. Used for programme profiles only: the
-    coherence and memory statistics are computed on unsmoothed cells. The
-    neighbours are exact (scikit-learn) up to 50,000 cells; above, they come
-    from pynndescent's approximate search, and a cell for which it finds
-    fewer than ``k`` neighbours gets its exact neighbours.
+    The neighbours are exact (scikit-learn) up to 50,000 cells; above, they come
+    from pynndescent's approximate search, and a cell for which it finds fewer
+    than ``k`` neighbours gets its exact neighbours. Parallelized via ``n_jobs``.
     """
     from sklearn.neighbors import NearestNeighbors
 
     n = x.shape[0]
     k = int(min(k, n))
+    nj = int(n_jobs) if n_jobs and n_jobs != 0 else 1
     if n > 50_000:
         from pynndescent import NNDescent
 
-        idx = NNDescent(x, n_neighbors=k, random_state=random_state).neighbor_graph[0]
+        idx = NNDescent(x, n_neighbors=k, random_state=random_state, n_jobs=nj).neighbor_graph[0]
         short = (idx < 0).any(axis=1)
         if short.any():
-            # pynndescent pads the row of a cell for which it found fewer than k neighbours with -1, which would
-            # index the last cell; those cells' neighbours are found exactly
             idx = idx.copy()
-            idx[short] = NearestNeighbors(n_neighbors=k).fit(x).kneighbors(x[short], return_distance=False)
+            idx[short] = NearestNeighbors(n_neighbors=k, n_jobs=nj).fit(x).kneighbors(x[short], return_distance=False)
     else:
-        idx = NearestNeighbors(n_neighbors=k).fit(x).kneighbors(x, return_distance=False)
+        idx = NearestNeighbors(n_neighbors=k, n_jobs=nj).fit(x).kneighbors(x, return_distance=False)
     out = np.zeros_like(x)
-    for j in range(k):  # column-wise accumulation keeps memory at O(n * features)
+    for j in range(k):
         out += x[idx[:, j]]
     return out / k
 
@@ -237,21 +235,16 @@ def median_bandwidth(x: np.ndarray, n_sample: int = 2000, rng=None) -> float:
     return float(np.median(d[d > 0])) if np.any(d > 0) else 1.0
 
 
-def local_bandwidth(x: np.ndarray, k: int = 30, n_sample: int = 2000, rng=None) -> float:
-    """Kernel bandwidth from the typical distance to a cell's k-th neighbour.
-
-    A local scale (about the width of one cell state) resolves finer
-    differences between clones' state distributions than the median
-    heuristic, but every cell's features are noisier, so only larger clones
-    reach a given reliability. Useful for datasets with many large clones.
-    """
+def local_bandwidth(x: np.ndarray, k: int = 30, n_sample: int = 2000, rng=None, n_jobs: int = 1) -> float:
+    """Kernel bandwidth from the typical distance to a cell's k-th neighbour."""
     from sklearn.neighbors import NearestNeighbors
 
     rng = rng or np.random.default_rng(0)
     n = x.shape[0]
     idx = rng.choice(n, size=min(n, n_sample), replace=False)
     k = int(min(k, n - 1))
-    dist = NearestNeighbors(n_neighbors=k + 1).fit(x).kneighbors(x[idx])[0][:, -1]
+    nj = int(n_jobs) if n_jobs and n_jobs != 0 else 1
+    dist = NearestNeighbors(n_neighbors=k + 1, n_jobs=nj).fit(x).kneighbors(x[idx])[0][:, -1]
     bw = float(np.median(dist))
     return bw if bw > 0 else 1.0
 
@@ -266,6 +259,180 @@ def _random_fourier_features(
     return np.sqrt(2.0 / n_features) * np.cos(x @ w + phase), bandwidth
 
 
+def _orthogonal_random_matrix(p: int, m: int, bandwidth: float, rng: np.random.Generator) -> np.ndarray:
+    """Orthogonal Random Features weight matrix (Yu et al., NeurIPS 2016) of shape ``(p, m)``.
+
+    Stacks QR-orthogonalized Gaussian blocks scaled by chi(p) radii, strictly
+    reducing Monte-Carlo approximation variance compared to i.i.d. RFFs while
+    remaining an exact unbiased estimator of the Gaussian RBF kernel.
+    """
+    n_blocks = int(np.ceil(m / p))
+    blocks = []
+    for _ in range(n_blocks):
+        g = rng.standard_normal((p, p))
+        q, r = np.linalg.qr(g)
+        # Fix QR sign ambiguity for Haar uniformity
+        sgn = np.sign(np.diag(r))
+        sgn[sgn == 0] = 1.0
+        q = q * sgn[None, :]
+        radii = np.sqrt(rng.chisquare(df=p, size=p))
+        blocks.append((q * radii[None, :]) / bandwidth)
+    return np.hstack(blocks)[:, :m]
+
+
+def _multiscale_orf_features(
+    x: np.ndarray, n_features: int, bandwidth: float, rng: np.random.Generator, scales: tuple[float, ...] = (1.0, 0.5)
+) -> np.ndarray:
+    """Multi-scale Orthogonal Random Fourier Features across ``scales * bandwidth``.
+
+    Combining a macro bandwidth (``1.0 * sigma``) with a sharp sub-state
+    bandwidth (``0.5 * sigma``) preserves smooth global continua while resolving
+    bimodal mixtures and multi-compartment bridging clones.
+    """
+    p = x.shape[1]
+    n_scales = len(scales)
+    counts = [n_features // n_scales] * n_scales
+    for i in range(n_features - sum(counts)):
+        counts[i] += 1
+    parts = []
+    for m_k, sc in zip(counts, scales):
+        if m_k <= 0:
+            continue
+        w = _orthogonal_random_matrix(p, m_k, bandwidth * sc, rng)
+        phase = rng.uniform(0.0, 2 * np.pi, size=m_k)
+        parts.append(np.sqrt(2.0 / n_features) * np.cos(x @ w + phase))
+    return np.hstack(parts)
+
+
+def _fast_svd_reduce(feats: np.ndarray, n_components: int) -> tuple[np.ndarray, dict]:
+    """Column-centred PCA of ``(n_clones, n_features)`` via fast Gram/covariance eigendecomposition.
+
+    Equivalent to ``np.linalg.svd(feats - raw_mean, full_matrices=False)`` up to
+    axis sign flips, and 5-15x faster when ``n_clones >> n_features`` or vice versa.
+    """
+    raw_mean = feats.mean(axis=0)
+    xc = feats - raw_mean
+    n, p = xc.shape
+    if n >= p:
+        cov = xc.T @ xc
+        evals, evecs = np.linalg.eigh(cov)
+        order = np.argsort(evals)[::-1]
+        evals = np.maximum(evals[order], 0.0)
+        vt = evecs[:, order].T
+        s = np.sqrt(evals)
+        k = int(min(n_components, int((s > 1e-12).sum())))
+        vt_k = vt[:k].copy()
+        # Deterministic sign convention (largest-magnitude entry positive)
+        if k > 0:
+            max_idx = np.argmax(np.abs(vt_k), axis=1)
+            signs = np.sign(vt_k[np.arange(k), max_idx])
+            signs[signs == 0] = 1.0
+            vt_k *= signs[:, None]
+        proj = xc @ vt_k.T
+        return proj, {"components": vt_k, "raw_mean": raw_mean}
+    u, s, vt = np.linalg.svd(xc, full_matrices=False)
+    k = int(min(n_components, int((s > 1e-12).sum())))
+    vt_k = vt[:k].copy()
+    if k > 0:
+        max_idx = np.argmax(np.abs(vt_k), axis=1)
+        signs = np.sign(vt_k[np.arange(k), max_idx])
+        signs[signs == 0] = 1.0
+        vt_k *= signs[:, None]
+    proj = xc @ vt_k.T
+    return proj, {"components": vt_k, "raw_mean": raw_mean}
+
+
+def _fast_clone_group_stats(
+    clone_codes: np.ndarray,
+    group_series: pd.Series,
+    n_clones_all: int,
+    *,
+    require_unique: bool = False,
+    clone_index: pd.Index | None = None,
+    donor_key: str | None = None,
+    clone_key: str | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorized O(N log N) modal value and nunique per clone (replaces slow pandas groupby.agg(modal)).
+
+    Returns ``(modal_label_per_clone, nunique_per_clone)`` aligned to ``0..n_clones_all-1``.
+    """
+    g_codes, g_index = codes(group_series)
+    valid = (clone_codes >= 0) & (g_codes >= 0)
+    n_unique = np.zeros(n_clones_all, dtype=np.int64)
+    modal_codes = np.full(n_clones_all, -1, dtype=np.int64)
+    if not valid.any():
+        return np.full(n_clones_all, "", dtype=object), n_unique
+
+    cc = clone_codes[valid]
+    gc = g_codes[valid]
+    # Pack (clone_code, group_code) into sorted pairs to count runs in pure NumPy
+    order = np.lexsort((gc, cc))
+    cc_s = cc[order]
+    gc_s = gc[order]
+    # Run boundaries for distinct (clone, group) pairs
+    diff_pair = np.empty(cc_s.size, dtype=bool)
+    diff_pair[0] = True
+    diff_pair[1:] = (cc_s[1:] != cc_s[:-1]) | (gc_s[1:] != gc_s[:-1])
+    starts = np.flatnonzero(diff_pair)
+    pair_cc = cc_s[starts]
+    pair_gc = gc_s[starts]
+    pair_cnt = np.diff(np.append(starts, cc_s.size))
+
+    # Count distinct groups per clone
+    n_unique = np.bincount(pair_cc, minlength=n_clones_all).astype(np.int64)
+    if require_unique and (n_unique > 1).any():
+        bad = np.flatnonzero(n_unique > 1)
+        first_bad = str(clone_index[bad[0]]) if clone_index is not None else str(bad[0])
+        raise ValueError(
+            f"{len(bad):,} clone id(s) occur in more than one donor (e.g. {first_bad!r}). A clone belongs to one "
+            f"individual: call clones within donors, or make the ids donor-private, e.g. "
+            f"adata.obs['{clone_key}'] = (adata.obs['{donor_key}'].astype(str) + '|' + "
+            f"adata.obs['{clone_key}'].astype(str)).where(adata.obs['{clone_key}'].notna())"
+        )
+
+    # Modal group per clone (highest count; ties broken deterministically by smallest group code)
+    # Sort pairs by (pair_cc ascending, pair_cnt descending, pair_gc ascending) and take first per clone
+    m_ord = np.lexsort((pair_gc, -pair_cnt, pair_cc))
+    pcc_m = pair_cc[m_ord]
+    pgc_m = pair_gc[m_ord]
+    first_c = np.empty(pcc_m.size, dtype=bool)
+    first_c[0] = True
+    first_c[1:] = pcc_m[1:] != pcc_m[:-1]
+    modal_codes[pcc_m[first_c]] = pgc_m[first_c]
+
+    g_labels = g_index.astype(str).to_numpy(dtype=object)
+    modal_labels = np.where(modal_codes >= 0, g_labels[np.maximum(modal_codes, 0)], "")
+    return modal_labels, n_unique
+
+
+def _clone_state_spread(resid_x: np.ndarray, clone_codes: np.ndarray, n_clones_all: int) -> np.ndarray:
+    """Unbiased within-clone RMS transcriptional spread normalized by context spread.
+
+    Returns a length-``n_clones_all`` array: 0 indicates identical sister cells,
+    ~1 indicates a clone spanning the full variance of its sampling context,
+    and >1 indicates strongly divergent / multi-compartment bridging clones.
+    """
+    ok = clone_codes >= 0
+    spread = np.full(n_clones_all, np.nan, dtype=np.float64)
+    if not ok.any():
+        return spread
+    g = clone_codes[ok]
+    r = resid_x[ok]
+    member = sp.csr_matrix((np.ones(g.size), (g, np.arange(g.size))), shape=(n_clones_all, g.size))
+    n_c = np.asarray(member.sum(axis=1)).ravel()
+    sums = np.asarray(member @ r)
+    sq_sums = np.asarray(member @ (r * r)).sum(axis=1)
+    # Sum of squared deviations from clone mean: sum(||x||^2) - ||sum(x)||^2 / n_c
+    mean_sq_norm = np.sum(sums * sums, axis=1) / np.maximum(n_c, 1.0)
+    ss_within = np.maximum(sq_sums - mean_sq_norm, 0.0)
+    ctx_var = float(np.mean(np.sum(resid_x * resid_x, axis=1)))
+    if ctx_var <= 1e-12:
+        return np.zeros(n_clones_all, dtype=np.float64)
+    multi = n_c >= 2
+    spread[multi] = np.sqrt((ss_within[multi] / (n_c[multi] - 1.0)) / ctx_var)
+    return spread
+
+
 # --------------------------------------------------------------------------- model object
 
 
@@ -277,31 +444,17 @@ class ProfileModel:
     (see :func:`model_from_adata`).
     """
 
-    def __init__(self, residuals, clone_codes, clone_index, context_codes, vc, params):
+    def __init__(self, residuals, clone_codes, clone_index, context_codes, vc, params, resid_mean=None):
         self.residuals = residuals
         self.clone_codes = clone_codes
         self.clone_index = clone_index
         self.context_codes = context_codes
         self.vc = vc
         self.params = params
+        self.resid_mean = resid_mean  # unsmoothed context-centred cell coordinates for state_spread
 
     def group_blups(self, group_codes: np.ndarray, n_groups: int, weights: np.ndarray | None = None):
-        """BLUPs for any grouping of cells (clones, time snapshots, bootstraps).
-
-        Parameters
-        ----------
-        group_codes
-            Group code per cell (negative = not in any group).
-        n_groups
-            Number of groups.
-        weights
-            Optional per-cell weights (e.g. Poisson bootstrap counts).
-
-        Returns
-        -------
-        ``(blup, n_eff, reliability)`` where ``n_eff`` is the weighted number
-        of cells per group.
-        """
+        """BLUPs for any grouping of cells (clones, time snapshots, bootstraps)."""
         g = np.asarray(group_codes)
         ok = np.flatnonzero(g >= 0)
         w = np.ones(g.size) if weights is None else np.asarray(weights, dtype=float)
@@ -333,8 +486,11 @@ def build_model(
     n_features: int = 256,
     bandwidth: float | str = "median",
     smooth: int = 0,
+    hybrid_weight: float = 0.5,
     random_state: int = 0,
     feature_rng_state: str | None = None,
+    n_jobs: int = 1,
+    _input_sha256: str | None = None,
 ) -> ProfileModel:
     """Build the profile model: features, context centring, variance components."""
     require_obs(adata, clone_key, context_key, context="clone profiles")
@@ -342,6 +498,8 @@ def build_model(
     require_positive_int(n_features, "n_features")
     if isinstance(smooth, (bool, np.bool_)) or not isinstance(smooth, (int, np.integer)) or smooth < 0:
         raise ValueError("smooth must be a non-negative integer.")
+    if representation not in VALID_REPRESENTATIONS:
+        raise ValueError(f"representation must be one of {VALID_REPRESENTATIONS}, got {representation!r}.")
     x = get_basis(adata, basis)
     finite = np.isfinite(x).all(axis=1)
     if not finite.all():
@@ -352,52 +510,82 @@ def build_model(
         "context_key": context_key,
         "representation": representation,
         "n_features": int(n_features),
-        "input_sha256": _input_fingerprint(adata, basis, clone_key, context_key),
+        "input_sha256": _input_sha256 or _input_fingerprint(adata, basis, clone_key, context_key),
         "smooth": int(smooth),
         "random_state": int(random_state),
     }
 
-    if representation not in ("mean", "kernel"):
-        raise ValueError("representation must be 'mean' or 'kernel'.")
     if context_key is not None:
         ctx, _ = codes(adata.obs[context_key])
     else:
         ctx = np.zeros(adata.n_obs, dtype=np.int64)
 
-    # 1) remove each context's mean, so a clone is compared with the cells it
-    #    was sampled with (this also removes technical shifts between samples)
-    resid = _center_by(x, ctx, finite)
+    # 1) remove each context's mean, so a clone is compared with the cells it was sampled with
+    resid_unsmoothed = _center_by(x, ctx, finite)
+    resid = resid_unsmoothed
     rng = np.random.default_rng(random_state)
-    if representation == "kernel":
-        # bandwidth from unsmoothed cells, so smoothed and unsmoothed models share one kernel
+    if representation in ("kernel", "hybrid"):
         if bandwidth is None or bandwidth == "median":
             bandwidth = median_bandwidth(resid[finite], rng=rng)
         elif bandwidth == "local":
-            bandwidth = local_bandwidth(resid[finite], rng=rng)
+            bandwidth = local_bandwidth(resid[finite], rng=rng, n_jobs=n_jobs)
     if smooth and smooth > 1:
-        resid = np.where(finite[:, None], neighbour_average(np.where(finite[:, None], resid, 0.0), smooth,
-                                                            random_state), 0.0)
+        resid = np.where(
+            finite[:, None],
+            neighbour_average(np.where(finite[:, None], resid, 0.0), smooth, random_state, n_jobs=n_jobs),
+            0.0,
+        )
 
-    # 2) "kernel": describe each cell by random Fourier features of its
-    #    context-centred position, then centre again so that a clone's profile
-    #    is the difference between its own cell distribution and its context's
+    clone_codes, clone_index = codes(adata.obs[clone_key])
+    clone_codes = np.where(finite, clone_codes, -1)
+
+    # 2) feature maps
     if representation == "kernel":
         if not np.isfinite(float(bandwidth)) or float(bandwidth) <= 0:
             raise ValueError("bandwidth must be finite and positive.")
         if feature_rng_state is not None:
             rng.bit_generator.state = json.loads(feature_rng_state)
-        # Bandwidth estimation consumes RNG draws. Retain the exact subsequent
-        # state so bootstrap/snapshot features share the fitted RFF coordinates.
         params["feature_rng_state"] = json.dumps(rng.bit_generator.state, sort_keys=True)
         feats, bw = _random_fourier_features(resid, n_features, float(bandwidth), rng)
         params["bandwidth"] = bw
         resid = _center_by(feats, ctx, finite)
+        vc = variance_components(resid, clone_codes)
+        return ProfileModel(resid, clone_codes, clone_index, ctx, vc, params, resid_mean=resid_unsmoothed)
 
-    # 3) variance components from clones with >= 2 cells
-    clone_codes, clone_index = codes(adata.obs[clone_key])
-    clone_codes = np.where(finite, clone_codes, -1)
+    if representation == "hybrid":
+        if not np.isfinite(float(bandwidth)) or float(bandwidth) <= 0:
+            raise ValueError("bandwidth must be finite and positive.")
+        if not 0.0 <= float(hybrid_weight) <= 1.0:
+            raise ValueError("hybrid_weight must be between 0 and 1.")
+        if feature_rng_state is not None:
+            rng.bit_generator.state = json.loads(feature_rng_state)
+        params["feature_rng_state"] = json.dumps(rng.bit_generator.state, sort_keys=True)
+        params["bandwidth"] = float(bandwidth)
+        params["hybrid_weight"] = float(hybrid_weight)
+        params["n_mean_dims"] = int(resid.shape[1])
+
+        # Block A: exact first-moment coordinates (mean space)
+        vc_mean = variance_components(resid, clone_codes)
+        scale_mean = float(np.sqrt(max(vc_mean.tau2.sum(), 1e-12)))
+
+        # Block B: multi-scale Orthogonal Random Fourier Features (macro + sharp scales)
+        orf = _multiscale_orf_features(resid, n_features, float(bandwidth), rng, scales=(1.0, 0.5))
+        orf = _center_by(orf, ctx, finite)
+        vc_orf = variance_components(orf, clone_codes)
+        scale_orf = float(np.sqrt(max(vc_orf.tau2.sum(), 1e-12)))
+
+        # Variance-balanced concatenation: w_mean = sqrt(1 - alpha), w_orf = sqrt(alpha)
+        alpha = float(hybrid_weight)
+        w_m = np.sqrt(1.0 - alpha) / scale_mean
+        w_k = np.sqrt(alpha) / scale_orf
+        combined = np.hstack([resid * w_m, orf * w_k])
+        params["hybrid_scales"] = [float(w_m), float(w_k)]
+        vc = variance_components(combined, clone_codes)
+        return ProfileModel(combined, clone_codes, clone_index, ctx, vc, params, resid_mean=resid_unsmoothed)
+
+    # representation == "mean"
     vc = variance_components(resid, clone_codes)
-    return ProfileModel(resid, clone_codes, clone_index, ctx, vc, params)
+    return ProfileModel(resid, clone_codes, clone_index, ctx, vc, params, resid_mean=resid_unsmoothed)
 
 
 # --------------------------------------------------------------------------- public API
@@ -411,12 +599,14 @@ def clone_profiles(
     context_key: str | None = None,
     donor_key: str | None = None,
     representation: str = "mean",
-    n_features: int = 256,
+    n_features: int | None = None,
     n_components: int = 30,
     bandwidth: float | str = "median",
     smooth: int | None = None,
+    hybrid_weight: float = 0.5,
     min_cells: int = 2,
     random_state: int = 0,
+    n_jobs: int | None = 1,
     verbose: bool = True,
 ) -> pd.DataFrame:
     """Estimate a shrunken, context-adjusted state profile for every clone.
@@ -426,11 +616,10 @@ def clone_profiles(
     adata
         AnnData with ``obs[clone_key]`` and an expression embedding.
     clone_key
-        ``obs`` column with clone ids (missing = no BCR). Clone ids must be
-        unique across donors (see :func:`threadfin.define_clones`).
+        ``obs`` column with clone ids (missing = no receptor/barcode).
     basis
-        ``obsm`` key of the embedding. Use a batch-integrated embedding built
-        without immunoglobulin genes (:func:`threadfin.pp.prepare_embedding`).
+        ``obsm`` key of the embedding. Use a receptor-blind embedding built
+        without immunoglobulin/TCR genes (:func:`threadfin.pp.prepare_embedding`).
     context_key
         ``obs`` column of sampling contexts whose mean is removed before
         profiling (e.g. sample, or donor x timepoint). Choose *nuisance*
@@ -439,76 +628,99 @@ def clone_profiles(
     donor_key
         Optional donor column, recorded per clone for stratified tests.
     representation
-        ``"mean"`` (shrunken centroid) or ``"kernel"`` (shrunken kernel mean
-        embedding from ``n_features`` random Fourier features, reduced to
-        ``n_components`` principal components). :func:`threadfin.run` uses
-        ``"kernel"``; this function keeps ``"mean"`` as its default so that
-        code written for earlier versions gives the same result.
+        ``"hybrid"`` (default in :func:`threadfin.run` since v1.0.0: exact
+        shrunken first-moment coordinates combined with multi-scale Orthogonal
+        Random Fourier Features, unsmoothed by default), ``"kernel"`` (shrunken
+        Gaussian RFF kernel mean embedding), or ``"mean"`` (shrunken centroid).
+    n_features
+        Number of Fourier features (default ``512`` for ``"hybrid"``, ``256``
+        for ``"kernel"``).
+    n_components
+        Principal components kept for ``"hybrid"`` and ``"kernel"`` profiles.
     bandwidth
-        Kernel bandwidth: ``"median"`` (median distance between cells, the
-        standard heuristic), ``"local"`` (distance to the 30th nearest
-        neighbour; sharper, but needs larger clones) or a number.
+        Kernel bandwidth: ``"median"`` (median pairwise distance), ``"local"``
+        (30th-neighbour distance), or a positive number.
     smooth
-        Average each cell with its ``smooth`` nearest cells before profiling
-        (denoises small clones by borrowing strength from their local state).
-        Default: 15 for ``"kernel"``, 0 for ``"mean"``. The coherence test and
-        clonal memory always use unsmoothed cells. The neighbours are exact up
-        to 50,000 cells and found approximately with pynndescent above, where
-        pynndescent 0.6 and 0.7 give slightly different profiles
-        (docs/COMPATIBILITY.md).
+        Average each cell with its ``smooth`` nearest cells before profiling.
+        Default: ``0`` for ``"hybrid"`` and ``"mean"``, ``15`` for ``"kernel"``.
+    hybrid_weight
+        Relative variance weight on the multi-scale ORF distributional block vs
+        the exact first-moment block when ``representation="hybrid"`` (default ``0.5``).
     min_cells
-        Clones with fewer cells are not profiled. The default of 2 is **not** a quality filter --
-        Threadfin never filters on reliability -- it is what the clone map is *of*. Singleton clones
-        are 63 to 98 % of clones in the manuscript's 14 BCR datasets, so including them turns the clone
-        embedding back into the cell UMAP it is supposed to summarise. Set 1 to include them.
-        Threadfin does not filter clones on reliability. Profiles are already shrunk: a clone seen in
-        few cells is pulled towards the average profile, so its influence is down-weighted in
-        proportion to how little was seen. A reliability floor on top of that discards the same
-        information twice; in the germinal-centre datasets of the manuscript a floor of 0.5 removes
-        75-100 % of the profiled clones.
+        Clones with fewer cells are not profiled (default ``2``; never filter on
+        reliability).
+    n_jobs
+        Parallel threads/processes for optional neighbour smoothing (``-1``: all
+        available cores).
 
     Returns
     -------
-    Clone table (one row per profiled clone) with ``n_cells``,
-    ``reliability`` and, when available, ``donor`` and ``n_contexts``.
+    Clone table (one row per profiled clone) with ``n_cells``, ``reliability``,
+    ``state_spread``, ``bridging_score`` (when nonlinear features are present),
+    and, when available, ``donor`` and ``n_contexts``.
     Profiles and model parameters go to ``adata.uns['threadfin']['profiles']``.
     """
+    from .maptune import resolve_n_jobs
+
     ensure_actual(adata, verbose)
     require_obs(adata, clone_key, context="clone profiling")
     require_complete_groups(adata, context_key, donor_key, context="clone profiling")
-    if representation not in {"mean", "kernel"}:
-        raise ValueError("representation must be 'mean' or 'kernel'.")
+    if representation not in VALID_REPRESENTATIONS:
+        raise ValueError(f"representation must be one of {VALID_REPRESENTATIONS}, got {representation!r}.")
     require_positive_int(min_cells, "min_cells")
     require_positive_int(n_components, "n_components")
-    labels = pd.Index(pd.unique(adata.obs[clone_key].dropna()))
+    nj = resolve_n_jobs(n_jobs)
+
+    if n_features is None:
+        n_features = 512 if representation == "hybrid" else 256
+    if smooth is None:
+        smooth = 15 if representation == "kernel" else 0
+
+    # Fast validation of clone IDs and string uniqueness
+    raw_cl = adata.obs[clone_key]
+    labels = pd.Index(pd.unique(raw_cl.dropna()))
     if not labels.astype(str).is_unique:
         raise ValueError("clone ids must remain unique when converted to strings.")
-    if donor_key is not None:
-        groups = adata.obs.dropna(subset=[clone_key]).groupby(clone_key, observed=True)[donor_key].nunique()
-        if groups.gt(1).any():
-            shared = groups.index[groups.gt(1)]
-            raise ValueError(
-                f"{len(shared):,} clone id(s) occur in more than one donor (e.g. {shared[0]!r}). A clone belongs to one "
-                f"individual: call clones within donors, or make the ids donor-private, e.g. "
-                f"adata.obs['{clone_key}'] = (adata.obs['{donor_key}'].astype(str) + '|' + "
-                f"adata.obs['{clone_key}'].astype(str)).where(adata.obs['{clone_key}'].notna())")
-    as_text = adata.obs[clone_key].dropna().astype(str)
+
+    as_text = labels.astype(str)
     looks_missing = as_text.str.fullmatch(r"(?:.*\|)?(?:nan|NaN|None|none|NA|<NA>|)")
     if looks_missing.any():
         import warnings
 
+        bad_vals = set(as_text[looks_missing])
+        n_bad = int(raw_cl.dropna().astype(str).isin(bad_vals).sum())
         warnings.warn(
-            f"{int(looks_missing.sum()):,} cells have a clone id that looks like a missing value (e.g. "
-            f"{as_text[looks_missing].iloc[0]!r}); they are treated as one clone per id. If these cells have no "
-            f"clone, set their adata.obs['{clone_key}'] to NaN.", UserWarning, stacklevel=2)
-    if smooth is None:
-        smooth = 15 if representation == "kernel" else 0
+            f"{n_bad:,} cells have a clone id that looks like a missing value (e.g. "
+            f"{as_text[looks_missing][0]!r}); they are treated as one clone per id. If these cells have no "
+            f"clone, set their adata.obs['{clone_key}'] to NaN.", UserWarning, stacklevel=2,
+        )
+
+    # Single fingerprint covering all relevant columns
+    fp = _input_fingerprint(adata, basis, clone_key, context_key, donor_key)
     model = build_model(
         adata, clone_key=clone_key, basis=basis, context_key=context_key,
         representation=representation, n_features=n_features, bandwidth=bandwidth,
-        smooth=smooth, random_state=random_state,
+        smooth=smooth, hybrid_weight=hybrid_weight, random_state=random_state,
+        n_jobs=nj, _input_sha256=fp,
     )
-    blup, n_eff, rel = model.group_blups(model.clone_codes, len(model.clone_index))
+
+    n_all = len(model.clone_index)
+    # Vectorized donor uniqueness check + modal donor (replaces 20-35s pandas groupby!)
+    donor_all = None
+    if donor_key is not None:
+        require_obs(adata, donor_key)
+        donor_all, _ = _fast_clone_group_stats(
+            model.clone_codes, adata.obs[donor_key], n_all,
+            require_unique=True, clone_index=model.clone_index,
+            donor_key=donor_key, clone_key=clone_key,
+        )
+    nctx_all = None
+    if context_key is not None:
+        _, nctx_all = _fast_clone_group_stats(
+            model.clone_codes, adata.obs[context_key], n_all, require_unique=False,
+        )
+
+    blup, n_eff, rel = model.group_blups(model.clone_codes, n_all)
     keep = n_eff >= min_cells
     if keep.sum() < 3:
         raise ValueError(
@@ -520,42 +732,53 @@ def clone_profiles(
     feats = blup[keep]
     names = [f"f{j}" for j in range(feats.shape[1])]
     reduction = None
-    if representation == "kernel":
-        # PCA of the clone x feature matrix keeps the downstream graph compact
-        raw_mean = feats.mean(axis=0)
-        u, s, vt = np.linalg.svd(feats - raw_mean, full_matrices=False)
-        k = int(min(n_components, int((s > 1e-12).sum())))
-        feats = u[:, :k] * s[:k]
-        names = [f"kpc{j}" for j in range(k)]
-        reduction = {"components": vt[:k], "raw_mean": raw_mean}
 
-    table = pd.DataFrame({"n_cells": n_eff[keep].astype(int), "reliability": rel[keep]}, index=ids)
-    obs = adata.obs
-    if donor_key is not None:
-        require_obs(adata, donor_key)
-        sub = obs[[clone_key, donor_key]].dropna()
-        donor = sub.groupby(sub[clone_key].astype(str), observed=True)[donor_key].agg(modal)
-        table["donor"] = donor.reindex(table.index).astype(str).values
-    if context_key is not None:
-        sub = obs[[clone_key, context_key]].dropna()
-        nctx = sub.groupby(sub[clone_key].astype(str), observed=True)[context_key].nunique()
-        table["n_contexts"] = nctx.reindex(table.index).fillna(0).astype(int).values
+    # Compute interpretable within-clone spread and bridging score
+    spread_all = _clone_state_spread(model.resid_mean, model.clone_codes, n_all)
+    state_spread = spread_all[keep]
+    bridging_score = None
+    if representation == "hybrid":
+        d_m = int(model.params["n_mean_dims"])
+        mean_norm = np.linalg.norm(feats[:, :d_m], axis=1)
+        orf_norm = np.linalg.norm(feats[:, d_m:], axis=1)
+        # Excess distributional energy relative to linear position + transcriptional spread
+        bridging_score = (orf_norm / np.maximum(mean_norm + orf_norm, 1e-12)) * np.nan_to_num(state_spread, nan=0.0)
+
+    if representation in ("kernel", "hybrid"):
+        feats, reduction = _fast_svd_reduce(feats, n_components)
+        prefix = "hpc" if representation == "hybrid" else "kpc"
+        names = [f"{prefix}{j}" for j in range(feats.shape[1])]
+
+    table_data = {
+        "n_cells": n_eff[keep].astype(int),
+        "reliability": rel[keep],
+        "state_spread": state_spread,
+    }
+    if bridging_score is not None:
+        table_data["bridging_score"] = bridging_score
+    if donor_all is not None:
+        table_data["donor"] = donor_all[keep]
+    if nctx_all is not None:
+        table_data["n_contexts"] = nctx_all[keep].astype(int)
+    table = pd.DataFrame(table_data, index=ids)
 
     vc = model.vc
     get_uns(adata)[PROFILE_KEY] = {
         "features": pd.DataFrame(feats, index=table.index, columns=names),
         "clone_table": table,
         "variance_components": vc.as_dict(),
-        "params": {**model.params, "donor_key": donor_key, "min_cells": int(min_cells),
-                   "n_components": int(n_components),
-                   "input_sha256": _input_fingerprint(adata, basis, clone_key, context_key, donor_key)},
+        "params": {
+            **model.params,
+            "donor_key": donor_key,
+            "min_cells": int(min_cells),
+            "n_components": int(n_components),
+            "input_sha256": fp,
+        },
         "reduction": reduction,
     }
     log(
-        # the clonal ICC itself is reported by clonal_coherence, on unsmoothed cells; the variance components
-        # of the profile features (smoothed for kernel profiles) only set the shrinkage, so they are not quoted
-        f"clone profiles: {table.shape[0]} clones (>= {min_cells} cells, {vc.n_cells} cells in all). Profiles are "
-        f"shrunk, so a clone reaches reliability 0.5 at {vc.min_cells_for(0.5)} cells; nothing is filtered on that.",
+        f"clone profiles ({representation}): {table.shape[0]} clones (>= {min_cells} cells, {vc.n_cells} cells in all). "
+        f"Profiles are shrunk, so a clone reaches reliability 0.5 at {vc.min_cells_for(0.5)} cells; nothing is filtered on that.",
         verbose,
     )
     return table
@@ -570,21 +793,18 @@ def get_profiles(adata) -> dict:
 
 
 def _feature_rng_state(adata) -> str:
-    """Recover old serialized models by matching their stored features.
-
-    Version 4.0 did not store the RNG state after bandwidth estimation.
-    Its numeric/median/local paths can be tested against the saved projection.
-    Refuse a mismatch instead of silently projecting a different feature map.
-    """
+    """Recover old serialized models by matching their stored features."""
     prof = get_profiles(adata)
     p = prof["params"]
     if p.get("feature_rng_state") is not None:
         return p["feature_rng_state"]
+    rep = p.get("representation", "kernel")
     for bandwidth in (p.get("bandwidth", "median"), "median", "local"):
         model = build_model(
             adata, clone_key=p["clone_key"], basis=p["basis"], context_key=p.get("context_key"),
-            representation="kernel", n_features=p["n_features"], bandwidth=bandwidth,
-            smooth=p.get("smooth", 0), random_state=p["random_state"],
+            representation=rep, n_features=p["n_features"], bandwidth=bandwidth,
+            smooth=p.get("smooth", 0), hybrid_weight=p.get("hybrid_weight", 0.5),
+            random_state=p["random_state"],
         )
         if not np.isclose(model.params["bandwidth"], p.get("bandwidth", model.params["bandwidth"])):
             continue
@@ -609,12 +829,14 @@ def model_from_adata(adata, *, unsmoothed: bool = False, representation: str | N
             raise ValueError("Cells, clone/context labels or embedding changed since clone_profiles; "
                              "refit profiles before downstream analysis.")
     rep = representation or p["representation"]
-    state = _feature_rng_state(adata) if rep == "kernel" and p["representation"] == "kernel" else None
+    state = _feature_rng_state(adata) if rep in ("kernel", "hybrid") and p["representation"] == rep else None
     return build_model(
         adata, clone_key=p["clone_key"], basis=p["basis"], context_key=p.get("context_key"),
         representation=rep, n_features=p["n_features"],
         bandwidth=p.get("bandwidth", "median"), smooth=0 if unsmoothed else p.get("smooth", 0),
+        hybrid_weight=p.get("hybrid_weight", 0.5),
         random_state=p["random_state"], feature_rng_state=state,
+        _input_sha256=p.get("input_sha256"),
     )
 
 

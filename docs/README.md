@@ -1,22 +1,29 @@
 # Threadfin documentation
 
+Everything you need to understand, run, troubleshoot, and extend **Threadfin (`v1.0.0`)**, written in plain English for complete beginners and experienced computational immunologists alike.
+
+## Start here
+
+| Page | Best for |
+|---|---|
+| [Background & why Threadfin exists](background.md) | Complete beginners who want plain-English analogies before touching any code |
+| [Installation](install.md) | Installing `threadfin`, `threadfin[dandelion]`, `threadfin[featuremap]`, Bioconda, or `threadfinR` |
+| [Reading your data](reading_data.md) | Preparing 10x Cell Ranger, AIRR `.tsv`, Dandelion, Scirpy, barcodes, or spatial V(D)J inputs |
+| [Tutorials 01–09](tutorials/index.md) | Step-by-step hands-on guides from a 1-minute offline run to real GEO, T cells, **Spatial V(D)J (Tutorial 08)**, and **Interpretability & Trajectories (Tutorial 09)** |
+| [FAQ & troubleshooting](faq.md) | Fast answers to common errors, warnings, and parameter questions |
+
+## Reference & advanced guides
+
 | Page | Content |
 |---|---|
-| [Tutorial 1 — Getting started](tutorials/01_getting_started.md) | the whole analysis on simulated data, with its output |
-| [Tutorial 2 — Your own data](tutorials/02_your_data.md) | from Cell Ranger output to results, with several samples and donors; every step can be run on the public data of Tutorial 5 |
-| [Tutorial 3 — The clone map](tutorials/03_clone_map.md) | automatic and hand-set layouts, and how to check a map |
-| [Tutorial 4 — Step by step](tutorials/04_step_by_step.md) | the individual functions in `threadfin.tl` |
-| [Tutorial 5 — From GEO to results](tutorials/05_end_to_end_tutorial.ipynb) | a Jupyter notebook, tested end to end in a fresh environment: environment ([`environment.yml`](tutorials/environment.yml)), download of GSE287123, hashtag demultiplexing, clones, embedding, `threadfin.run`, every output explained (cells are generated from [`make_tutorial_notebook.py`](tutorials/make_tutorial_notebook.py)) |
-| [Methods](METHODS.md) | the statistical model behind each step, with references |
-| [Function reference](API.md) | every public function and its arguments, generated from the docstrings |
-| [State densities](STATE_DENSITY.md) | the optional frozen-reference region-count model |
-| [Reclustering (v3)](RECLUSTERING.md) | the legacy clonotype reclustering presets, kept for compatibility |
-| [Compatibility](COMPATIBILITY.md) | Python versions (3.10–3.14) and dependency versions on which the package was installed and tested |
-| [Releasing](RELEASING.md) | how a version is released to GitHub and PyPI |
-| [The manuscript](../manuscript/README.md) | publication status, datasets, analyses, the benchmark against related tools |
-
-**Which tutorial first?** New to Threadfin: Tutorial 1 (a minute, simulated data), then Tutorial 5 (real data,
-end to end). Ready to analyse your own experiment: Tutorial 2, with Tutorial 3 for the clone map. Building a
-custom pipeline: Tutorial 4 and Methods.
-
-Every function also has a docstring (`help(threadfin.tl.embed_clones)`), collected in the [function reference](API.md).
+| [Core API cheat sheet](api_core.md) | One-page summary of the functions you actually use day to day (`tf.run`, `tf.sp`, `tf.tl`, `tf.pl`) |
+| [Full API reference](API.md) | Every public function, class, and argument auto-generated from docstrings |
+| [Benchmarks & validation](benchmarks.md) | 20-real-dataset benchmark (Threadfin v1.0.0 vs Clonotrace, clone2vec, Benisse, CoNGA, scirpy), scaling, interpretability, and spatial validation |
+| [Ecosystem integrations](ecosystem.md) | Pairing Threadfin with Scanpy, Dandelion, Scirpy, scVI, Immcantation/Dowser, Seurat (`threadfinR`), and `spaclone` |
+| [Methods & equations](METHODS.md) | Full mathematical derivations behind every statistical step |
+| [State densities](STATE_DENSITY.md) | Reference-atlas `StateDensityModel` for comparing clone compositions across cohorts |
+| [Compatibility matrix](COMPATIBILITY.md) | Tested versions across Python 3.10–3.14, Dandelion, Scanpy, pynndescent, and OSes |
+| [Citing Threadfin](citing.md) | How to cite Threadfin and the upstream tools it builds on |
+| [Reclustering (v3 legacy)](RECLUSTERING.md) | Older v3 clonotype reclustering API kept for backward compatibility |
+| [Releasing](RELEASING.md) | Maintainer checklist for PyPI and GitHub releases |
+| [Manuscript & analyses](../manuscript/README.md) | Manuscript status, datasets, case studies, and reproduction scripts |

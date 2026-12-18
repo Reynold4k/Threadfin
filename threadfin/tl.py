@@ -30,35 +30,43 @@ from .density import clone_densities
 from .dynamics import clonal_memory
 from .export import export_lag
 from .heritability import gene_heritability, geneset_heritability
+from .interpret import clone_diversity, compare_representations, explain_profiles
 from .maptune import layout_clone_map, map_quality, tune_clone_map
 from .phylo import lineage_forest, lineage_heritability
 from .profiles import clone_profiles
 from .programmes import embed_clones, find_programmes, landscape_genes, programme_composition, programme_markers
 from .stats import association_test, clonal_coherence, clone_labels, profile_association
+from .trajectory import branch_dynamics, clone_pseudotime, embed_featuremap
 
 __all__ = [
     "association_test",
+    "branch_dynamics",
     "clonal_coherence",
     "clonal_memory",
-    "export_lag",
+    "clone_densities",
+    "clone_diversity",
     "clone_labels",
     "clone_profiles",
-    "clone_densities",
+    "clone_pseudotime",
+    "compare_representations",
     "define_clones",
     "define_clones_dandelion",
     "embed_clones",
+    "embed_featuremap",
+    "explain_profiles",
+    "export_lag",
     "find_programmes",
     "find_threshold",
     "gene_heritability",
     "geneset_heritability",
-    "lineage_forest",
+    "landscape_genes",
     "layout_clone_map",
+    "lineage_forest",
     "lineage_heritability",
     "map_quality",
     "mutation_frequency",
     "profile_association",
     "programme_composition",
     "programme_markers",
-    "landscape_genes",
     "tune_clone_map",
 ]

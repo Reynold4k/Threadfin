@@ -62,7 +62,7 @@ python summarize.py                     # cross-dataset tables -> results/
 
 > **Why the donor is the sampling context here.** Every clone is described relative to the other cells of
 > its donor. Tissue, time point and sort gate are *not* used as contexts because they are what the
-> case studies compare between clones (see [Tutorial 2](../../docs/tutorials/02_your_data.md#5-choosing-donor_key-sample_key-and-batch_key)).
+> case studies compare between clones (see [Tutorial 2](../../docs/tutorials/02_your_data.md#step-2-choose-donor_key-sample_key-strata_key-and-batch_key)).
 
 | Script | Analysis |
 |---|---|

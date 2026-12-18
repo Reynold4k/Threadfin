@@ -33,6 +33,10 @@ __all__ = [
     "label_effects",
     "heritability",
     "overview",
+    "spatial_clones",
+    "spatial_bridges",
+    "profile_explanation",
+    "trajectory_curve",
     "cells",
     "signature_heatmap",
 ]
@@ -599,3 +603,230 @@ def signature_heatmap(adata, signatures: dict, groupby: str = "clone_cluster", l
     if save:
         fig.savefig(save, dpi=300, bbox_inches="tight")
     return fig, ax, mat
+
+
+# --------------------------------------------------------------------------- v1.0 spatial, interpretability & trajectory
+
+
+def _resolve_spatial_xy(adata, coord_keys=("x_um", "y_um"), obsm_spatial_key=None) -> np.ndarray:
+    if obsm_spatial_key is not None and obsm_spatial_key in adata.obsm:
+        return np.asarray(adata.obsm[obsm_spatial_key], dtype=float)[:, :2]
+    if coord_keys[0] in adata.obs.columns and coord_keys[1] in adata.obs.columns:
+        return adata.obs[[coord_keys[0], coord_keys[1]]].to_numpy(dtype=float)
+    if "spatial" in adata.obsm:
+        return np.asarray(adata.obsm["spatial"], dtype=float)[:, :2]
+    raise KeyError(f"Spatial coordinates not found in adata.obs{list(coord_keys)} or adata.obsm['spatial'].")
+
+
+def spatial_clones(
+    adata,
+    color: str | None = None,
+    *,
+    coord_keys: tuple[str, str] = ("x_um", "y_um"),
+    obsm_spatial_key: str | None = None,
+    section_key: str | None = None,
+    section: str | None = None,
+    clone_key: str | None = None,
+    spot_size: float = 14.0,
+    invert_y: bool = True,
+    palette: dict | None = None,
+    cmap: str = "coolwarm",
+    ax=None,
+    save: str | None = None,
+):
+    """Plot spatial V(D)J tissue spots coloured by a clone-level or spot-level variable.
+
+    When ``color`` is omitted, colours spots by their profiled clone's primary
+    Threadfin axis (profile PC1), leaving spots without a profiled clone in
+    muted grey background.
+    """
+    from .profiles import get_profiles
+
+    set_style()
+    xy = _resolve_spatial_xy(adata, coord_keys=coord_keys, obsm_spatial_key=obsm_spatial_key)
+    mask = np.isfinite(xy).all(axis=1)
+    if section_key is not None and section_key in adata.obs.columns:
+        sec_vals = adata.obs[section_key].astype(str).to_numpy()
+        sec_pick = str(section) if section is not None else str(pd.unique(sec_vals)[0])
+        mask &= sec_vals == sec_pick
+
+    xy_s = xy[mask]
+    obs_s = adata.obs.iloc[np.flatnonzero(mask)]
+    prof = adata.uns.get("threadfin", {}).get("profiles")
+    ckey = clone_key or (prof["params"]["clone_key"] if prof is not None else "clone_id")
+
+    vals = None
+    label_txt = color or "Profile PC1"
+    if color is None:
+        prof = get_profiles(adata)
+        F = prof["features"].to_numpy(dtype=float)
+        u, s, _ = np.linalg.svd(F - F.mean(axis=0), full_matrices=False)
+        pc1 = pd.Series(u[:, 0] * s[0], index=prof["features"].index.astype(str))
+        vals = obs_s[ckey].astype(str).map(pc1)
+    elif color in obs_s.columns:
+        vals = obs_s[color]
+    elif prof is not None and color in prof["clone_table"].columns:
+        cmap_ser = prof["clone_table"][color].copy()
+        cmap_ser.index = cmap_ser.index.astype(str)
+        vals = obs_s[ckey].astype(str).map(cmap_ser)
+    else:
+        raise KeyError(f"color={color!r} not found in adata.obs or clone_table.")
+
+    fig, ax = _ax(ax, figsize=(4.2, 4.0))
+    na = pd.isna(vals).to_numpy()
+    if na.any():
+        ax.scatter(xy_s[na, 0], xy_s[na, 1], s=spot_size * 0.7, color=GRID, alpha=0.55,
+                   linewidths=0, rasterized=True)
+    ok = ~na
+    if ok.any():
+        v_ok = vals.iloc[np.flatnonzero(ok)]
+        is_num = pd.api.types.is_numeric_dtype(v_ok) and not pd.api.types.is_bool_dtype(v_ok)
+        if is_num:
+            num = pd.to_numeric(v_ok, errors="coerce").to_numpy(dtype=float)
+            lo, hi = np.nanpercentile(num, [2, 98]) if np.isfinite(num).sum() >= 5 else (np.nanmin(num), np.nanmax(num))
+            if not np.isfinite(lo) or lo >= hi:
+                lo, hi = np.nanmin(num), np.nanmax(num) + 1e-6
+            sc_ = ax.scatter(xy_s[ok, 0], xy_s[ok, 1], c=num, s=spot_size, cmap=cmap,
+                             vmin=lo, vmax=hi, linewidths=0, alpha=0.9, rasterized=True)
+            cb = fig.colorbar(sc_, ax=ax, shrink=0.72, pad=0.02)
+            cb.set_label(label_txt)
+        else:
+            cats = pd.Categorical(v_ok.astype(str))
+            pal = palette or category_colors(cats.categories)
+            for cat in cats.categories:
+                cm = np.asarray(cats == cat)
+                ax.scatter(xy_s[ok][cm, 0], xy_s[ok][cm, 1], s=spot_size, color=pal.get(cat, OTHER),
+                           label=str(cat), linewidths=0, alpha=0.88, rasterized=True)
+            ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5), markerscale=1.4)
+    ax.set_aspect("equal")
+    if invert_y:
+        ax.invert_yaxis()
+    ax.set_xlabel(coord_keys[0])
+    ax.set_ylabel(coord_keys[1])
+    return _finish(fig, save)
+
+
+def spatial_bridges(
+    adata,
+    bridge_table: pd.DataFrame,
+    *,
+    coord_keys: tuple[str, str] = ("x_um", "y_um"),
+    obsm_spatial_key: str | None = None,
+    section_key: str | None = None,
+    section: str | None = None,
+    clone_key: str | None = None,
+    top_n: int = 5,
+    spot_size: float = 18.0,
+    invert_y: bool = True,
+    ax=None,
+    save: str | None = None,
+):
+    """Highlight top multi-compartment bridging clones in physical tissue coordinates."""
+    set_style()
+    xy = _resolve_spatial_xy(adata, coord_keys=coord_keys, obsm_spatial_key=obsm_spatial_key)
+    mask = np.isfinite(xy).all(axis=1)
+    if section_key is not None and section_key in adata.obs.columns:
+        sec_vals = adata.obs[section_key].astype(str).to_numpy()
+        sec_pick = str(section) if section is not None else str(pd.unique(sec_vals)[0])
+        mask &= sec_vals == sec_pick
+
+    xy_s = xy[mask]
+    obs_s = adata.obs.iloc[np.flatnonzero(mask)]
+    prof = adata.uns.get("threadfin", {}).get("profiles", {})
+    ckey = clone_key or prof.get("params", {}).get("clone_key", "clone_id")
+
+    bridging = bridge_table[bridge_table["is_bridging"].astype(bool)] if "is_bridging" in bridge_table else bridge_table
+    chosen = [str(c) for c in bridging.index[: int(top_n)]]
+    pal = category_colors(chosen)
+
+    fig, ax = _ax(ax, figsize=(4.4, 4.0))
+    ax.scatter(xy_s[:, 0], xy_s[:, 1], s=spot_size * 0.55, color=GRID, alpha=0.5, linewidths=0, rasterized=True)
+    cl_s = obs_s[ckey].astype(str).to_numpy()
+    for cid in chosen:
+        cm = cl_s == cid
+        if not cm.any():
+            continue
+        pts = xy_s[cm]
+        col = pal[cid]
+        if len(pts) >= 2:
+            # Draw minimum-span visual links from clone centroid to its tissue spots
+            cent = pts.mean(axis=0)
+            for p in pts:
+                ax.plot([cent[0], p[0]], [cent[1], p[1]], color=col, alpha=0.35, lw=0.7)
+        ax.scatter(pts[:, 0], pts[:, 1], s=spot_size, color=col, edgecolor="white", linewidths=0.35,
+                   label=f"{cid} (n={int(cm.sum())})", zorder=4)
+    ax.set_aspect("equal")
+    if invert_y:
+        ax.invert_yaxis()
+    ax.set_xlabel(coord_keys[0])
+    ax.set_ylabel(coord_keys[1])
+    if chosen:
+        ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
+    return _finish(fig, save)
+
+
+def profile_explanation(
+    explanation: dict,
+    *,
+    axis: str = "PC1",
+    top_n: int = 8,
+    ax=None,
+    save: str | None = None,
+):
+    """Diverging bar chart of top positively and negatively driving genes for a clone profile axis."""
+    set_style()
+    tg = explanation.get("top_genes")
+    if tg is None or tg.empty:
+        raise ValueError("explanation['top_genes'] is empty; pass log-normalised gene expression to explain_profiles().")
+    sub = tg[tg["axis"] == axis]
+    if sub.empty:
+        raise KeyError(f"axis={axis!r} not found in explanation['top_genes'].")
+    pos = sub[sub["direction"] == "positive"].head(int(top_n))
+    neg = sub[sub["direction"] == "negative"].head(int(top_n))
+    df = pd.concat([neg.iloc[::-1], pos.iloc[::-1]], ignore_index=True)
+
+    fig, ax = _ax(ax, figsize=(4.2, max(2.8, 0.24 * len(df))))
+    colors = [PALETTE[1] if v > 0 else PALETTE[0] for v in df["spearman_rho"]]
+    y = np.arange(len(df))
+    ax.barh(y, df["spearman_rho"].to_numpy(dtype=float), color=colors, height=0.72)
+    ax.axvline(0.0, color=INK_2, lw=0.7)
+    ax.set_yticks(y, df["gene"].tolist())
+    ax.set_xlabel(f"Clone-level Spearman rho ({axis})")
+    return _finish(fig, save)
+
+
+def trajectory_curve(
+    dynamics: dict,
+    target: str | None = None,
+    *,
+    palette: dict | None = None,
+    ax=None,
+    save: str | None = None,
+):
+    """Plot binned biological dynamics (mean +/- 95% bootstrap CI) along clone geodesic pseudotime."""
+    set_style()
+    curves = dynamics.get("curves")
+    if curves is None or curves.empty:
+        raise ValueError("dynamics['curves'] is empty.")
+    t_pick = str(target) if target is not None else str(curves["target"].iloc[0])
+    sub = curves[curves["target"].astype(str) == t_pick]
+    if sub.empty:
+        raise KeyError(f"target={t_pick!r} not found in dynamics['curves'].")
+
+    branches = list(pd.unique(sub["branch"]))
+    pal = palette or category_colors(branches)
+    fig, ax = _ax(ax, figsize=(4.2, 3.0))
+    for b in branches:
+        sb = sub[sub["branch"] == b].sort_values("pt_mid")
+        col = pal.get(b, PALETTE[0])
+        x = sb["pt_mid"].to_numpy(dtype=float)
+        y = sb["mean"].to_numpy(dtype=float)
+        lo = sb["ci_low"].to_numpy(dtype=float)
+        hi = sb["ci_high"].to_numpy(dtype=float)
+        ax.fill_between(x, lo, hi, color=col, alpha=0.2, linewidth=0)
+        ax.plot(x, y, "-o", color=col, markersize=3.2, label=str(b))
+    ax.set_xlabel("Clone geodesic pseudotime")
+    ax.set_ylabel(t_pick)
+    if len(branches) > 1:
+        ax.legend(loc="best")
+    return _finish(fig, save)

@@ -1,11 +1,14 @@
-# API reference (threadfin 4.7.0)
+# API reference (threadfin 1.0.0)
 
 Generated from the docstrings by `python docs/make_api_reference.py`; do not edit by hand. Start with [`tf.run`](#tfrun): it runs every step below with the recommended settings. The tutorials in [`tutorials/`](tutorials/) show each function on real data.
 
 - [One call](#one-call)
 - [Reading data and calling clones](#reading-data-and-calling-clones)
 - [Preprocessing: tf.pp](#preprocessing-tfpp)
+- [Reference state-density model](#reference-state-density-model)
 - [Analysis steps: tf.tl](#analysis-steps-tftl)
+- [Spatial V(D)J biology: tf.sp](#spatial-vdj-biology-tfsp)
+- [Within-clone lineage trees: tf.phylo](#within-clone-lineage-trees-tfphylo)
 - [Figures: tf.pl](#figures-tfpl)
 - [Simulated data: tf.sim](#simulated-data-tfsim)
 - [Earlier (v3) functions](#earlier-v3-functions)
@@ -30,7 +33,7 @@ tf.run(adata, bcr=None, *, donor_key: 'str | None' = None, sample_key: 'str | No
     strata_key: 'str | None' = None, batch_key: 'str | None' = None, state_key: 'str | None' = None,
     composition_weight: 'str' = 'cells', time_key: 'str | None' = None, test=None, clone_key: 'str'
     = 'clone_id', basis: 'str | None' = None, counts_layer: 'str | None' = None, representation:
-    'str' = 'kernel', map_n_neighbors: 'int | str' = 'auto', map_min_dist: 'float | str' = 'auto',
+    'str' = 'hybrid', map_n_neighbors: 'int | str' = 'auto', map_min_dist: 'float | str' = 'auto',
     n_perm: 'int' = 200, n_boot: 'int' = 30, random_state: 'int' = 0, n_jobs: 'int | None' = 1,
     clone_options: 'dict | None' = None, verbose: 'bool' = True) -> 'ThreadfinResult'
 ```
@@ -99,10 +102,13 @@ counts_layer
     only to build the embedding (:func:`threadfin.pp.prepare_embedding`).
 representation
     How each clone is summarised for grouping into programmes:
-    ``"kernel"`` (default; the whole distribution of the clone's cells,
-    so two clones with the same average but different spreads differ)
-    or ``"mean"`` (the clone centroid only). The coherence test always
-    uses clone means.
+    ``"hybrid"`` (default in v1.0; combines exact shrunk first-moment
+    coordinates with multi-scale orthogonal random Fourier features,
+    preserving both exact linear interpretability and bimodal/bridging
+    distribution sensitivity without kNN over-smoothing),
+    ``"kernel"`` (single-scale random Fourier features of smoothed cell
+    states), or ``"mean"`` (shrunk clone centroid only). The coherence
+    test always uses unsmoothed, context-centred cell coordinates.
 map_n_neighbors, map_min_dist
     UMAP settings of the clone map. ``"auto"`` (default) chooses them
     for this dataset by optimisation (:func:`threadfin.tl.tune_clone_map`),
@@ -493,13 +499,14 @@ sequence type and the number of clones.
 
 ## Preprocessing: tf.pp
 
-The cell embedding from which clone profiles are built.
+The receptor-masked cell embedding and frozen cross-cohort expression transfer.
 
 | function | what it does |
 |---|---|
 | [`tf.pp.ig_gene_mask`](#tfppig_gene_mask) | Boolean mask of immunoglobulin (and optionally TCR) genes. |
 | [`tf.pp.exclude_ig_genes`](#tfppexclude_ig_genes) | Remove IG (and optionally TR) genes from an existing HVG selection. |
 | [`tf.pp.prepare_embedding`](#tfppprepare_embedding) | Standard expression embedding for clone-level analysis. |
+| [`tf.pp.FrozenExpressionModel`](#tfppfrozenexpressionmodel) | HVG selection, scaling and PCA fitted on reference cells only. |
 
 ### tf.pp.ig_gene_mask
 
@@ -578,21 +585,82 @@ Returns
 ``adata`` (modified in place).
 ```
 
+### tf.pp.FrozenExpressionModel
+
+```python
+tf.pp.FrozenExpressionModel()
+```
+
+```text
+HVG selection, scaling and PCA fitted on reference cells only.
+
+Per-cell normalisation is to 10,000 counts, followed by log1p.
+Seurat HVGs exclude immunoglobulin and TCR genes. Mean, standard
+deviation, clipping and PCA are frozen for all query cells. There is no
+Harmony step: a query donor cannot change the fitted coordinates.
+This controls train/query leakage, not biological batch confounding.
+```
+
+## Reference state-density model
+
+Compare clone state compositions across cohorts on a fixed reference atlas.
+
+| function | what it does |
+|---|---|
+| [`tf.StateDensityModel`](#tfstatedensitymodel) | Reusable regions and a clone-balanced reference background. |
+| [`tf.DensityResult`](#tfdensityresult) | Posterior region weights and conditional marginal intervals, one row per clone. |
+
+### tf.StateDensityModel
+
+```python
+tf.StateDensityModel()
+```
+
+```text
+Reusable regions and a clone-balanced reference background.
+
+Freeze RNA preprocessing as well as this model for inductive validation.
+Reusing an embedding fitted on query cells is transductive. When a query
+clone occurs in the reference, its entire contribution is excluded from
+the background, including all contexts. Region centres remain fixed; this
+does not constitute a refit without that clone. Use disjoint reference
+clones for a fully independent evaluation.
+```
+
+### tf.DensityResult
+
+```python
+tf.DensityResult(proportions: 'pd.DataFrame', raw_proportions: 'pd.DataFrame', counts:
+    'pd.DataFrame', background: 'pd.DataFrame', posterior_alpha: 'pd.DataFrame', lower:
+    'pd.DataFrame', upper: 'pd.DataFrame', sampling_lower: 'pd.DataFrame', sampling_upper:
+    'pd.DataFrame', clone_table: 'pd.DataFrame', settings: 'dict') -> None
+```
+
+```text
+Posterior region weights and conditional marginal intervals, one row per clone.
+```
+
 ## Analysis steps: tf.tl
 
-The steps that `tf.run` calls, and further analyses, one by one.
+The steps that `tf.run` calls, trajectories, interpretability, and further analyses, one by one.
 
 | function | what it does |
 |---|---|
 | [`tf.tl.association_test`](#tftlassociation_test) | Clone-level association between programmes and a label. |
+| [`tf.tl.branch_dynamics`](#tftlbranch_dynamics) | Summarize biological trends (binned mean +/- 95% CI & Spearman tests) along clone pseudotime. |
 | [`tf.tl.clonal_coherence`](#tftlclonal_coherence) | Test whether clone identity explains transcriptional state. |
 | [`tf.tl.clonal_memory`](#tftlclonal_memory) | Do clones keep their state between time points (or tissues)? |
 | [`tf.tl.clone_densities`](#tftlclone_densities) | AnnData wrapper requiring an explicitly fitted StateDensityModel. |
+| [`tf.tl.clone_diversity`](#tftlclone_diversity) | Compute clone-level transcriptional state diversity (Shannon entropy across cell states). |
 | [`tf.tl.clone_labels`](#tftlclone_labels) | Collapse a cell-level ``obs`` column to one value per clone. |
 | [`tf.tl.clone_profiles`](#tftlclone_profiles) | Estimate a shrunken, context-adjusted state profile for every clone. |
+| [`tf.tl.clone_pseudotime`](#tftlclone_pseudotime) | Compute normalized shortest-path Dijkstra geodesic pseudotime along a clone manifold. |
+| [`tf.tl.compare_representations`](#tftlcompare_representations) | Empirically compare ``hybrid``, ``kernel``, and ``mean`` profiles on a held-out biological target. |
 | [`tf.tl.define_clones`](#tftldefine_clones) | Group cells into B-cell clones (lineages) from their receptor sequences. |
 | [`tf.tl.define_clones_dandelion`](#tftldefine_clones_dandelion) | Call clones with Dandelion and return one clone id per cell. |
 | [`tf.tl.embed_clones`](#tftlembed_clones) | Lay the clone profiles out in two dimensions — **every** profiled clone, by default. |
+| [`tf.tl.embed_featuremap`](#tftlembed_featuremap) | Embed unscaled Threadfin clone profiles with FeatureMAP-GEX or FeatureMAP-GVA (2D or 3D). |
+| [`tf.tl.explain_profiles`](#tftlexplain_profiles) | Explain the biological meaning of Threadfin's top clone profile axes. |
 | [`tf.tl.export_lag`](#tftlexport_lag) | Within-clone mutation gap between output cells and the clone's own GC cells. |
 | [`tf.tl.find_programmes`](#tftlfind_programmes) | Group clones into clonal programmes, with bootstrap stability. |
 | [`tf.tl.find_threshold`](#tftlfind_threshold) | Threshold at the density valley of a distance-to-nearest distribution. |
@@ -683,11 +751,27 @@ how, min_frac
     Passed to :func:`clone_labels`.
 ```
 
+### tf.tl.branch_dynamics
+
+```python
+tf.tl.branch_dynamics(adata, pseudotime_key: 'str', targets: 'Sequence[str] | str', *, branch_key:
+    'str | None' = None, donor_key: 'str | None' = 'donor', n_bins: 'int' = 8, n_boot: 'int' = 500,
+    random_state: 'int' = 0) -> 'dict'
+```
+
+```text
+Summarize biological trends (binned mean +/- 95% CI & Spearman tests) along clone pseudotime.
+
+Returns a dictionary with ``"curves"`` (binned DataFrame per branch and
+target) and ``"stats"`` (raw and donor-demeaned Spearman ``rho`` and
+two-sided ``p_value`` per branch and target).
+```
+
 ### tf.tl.clonal_coherence
 
 ```python
 tf.tl.clonal_coherence(adata, *, strata_key: 'str | None' = None, n_perm: 'int' = 200, random_state:
-    'int' = 0, verbose: 'bool' = True) -> 'dict'
+    'int' = 0, n_jobs: 'int | None' = 1, verbose: 'bool' = True) -> 'dict'
 ```
 
 ```text
@@ -797,6 +881,24 @@ Cells without a clone are omitted. Reference and query must share feature
 coordinates. Results are separate from existing mean/kernel profiles.
 ```
 
+### tf.tl.clone_diversity
+
+```python
+tf.tl.clone_diversity(adata, state_key: 'str', *, clone_key: 'str | None' = None,
+    min_annotated_cells: 'int' = 2, rarefy_n: 'int | None' = None, n_resamples: 'int' = 200,
+    random_state: 'int' = 0, key_added: 'str' = 'state_entropy', verbose: 'bool' = True) ->
+    'pd.Series'
+```
+
+```text
+Compute clone-level transcriptional state diversity (Shannon entropy across cell states).
+
+Optionally computes size-controlled **rarefied Shannon entropy** (averaging
+across ``n_resamples`` random subsets of ``rarefy_n`` annotated cells per
+clone, as in Figure 3 and Supplementary Fig. 3) to separate genuine clonal
+multipotency from clone-size sampling effects.
+```
+
 ### tf.tl.clone_labels
 
 ```python
@@ -827,8 +929,9 @@ those cells to NaN to leave them out.
 ```python
 tf.tl.clone_profiles(adata, *, clone_key: 'str' = 'clone_id', basis: 'str' = 'X_pca', context_key:
     'str | None' = None, donor_key: 'str | None' = None, representation: 'str' = 'mean', n_features:
-    'int' = 256, n_components: 'int' = 30, bandwidth: 'float | str' = 'median', smooth: 'int | None'
-    = None, min_cells: 'int' = 2, random_state: 'int' = 0, verbose: 'bool' = True) -> 'pd.DataFrame'
+    'int | None' = None, n_components: 'int' = 30, bandwidth: 'float | str' = 'median', smooth: 'int
+    | None' = None, hybrid_weight: 'float' = 0.5, min_cells: 'int' = 2, random_state: 'int' = 0,
+    n_jobs: 'int | None' = 1, verbose: 'bool' = True) -> 'pd.DataFrame'
 ```
 
 ```text
@@ -839,11 +942,10 @@ Parameters
 adata
     AnnData with ``obs[clone_key]`` and an expression embedding.
 clone_key
-    ``obs`` column with clone ids (missing = no BCR). Clone ids must be
-    unique across donors (see :func:`threadfin.define_clones`).
+    ``obs`` column with clone ids (missing = no receptor/barcode).
 basis
-    ``obsm`` key of the embedding. Use a batch-integrated embedding built
-    without immunoglobulin genes (:func:`threadfin.pp.prepare_embedding`).
+    ``obsm`` key of the embedding. Use a receptor-blind embedding built
+    without immunoglobulin/TCR genes (:func:`threadfin.pp.prepare_embedding`).
 context_key
     ``obs`` column of sampling contexts whose mean is removed before
     profiling (e.g. sample, or donor x timepoint). Choose *nuisance*
@@ -852,39 +954,82 @@ context_key
 donor_key
     Optional donor column, recorded per clone for stratified tests.
 representation
-    ``"mean"`` (shrunken centroid) or ``"kernel"`` (shrunken kernel mean
-    embedding from ``n_features`` random Fourier features, reduced to
-    ``n_components`` principal components). :func:`threadfin.run` uses
-    ``"kernel"``; this function keeps ``"mean"`` as its default so that
-    code written for earlier versions gives the same result.
+    ``"hybrid"`` (default in :func:`threadfin.run` since v1.0.0: exact
+    shrunken first-moment coordinates combined with multi-scale Orthogonal
+    Random Fourier Features, unsmoothed by default), ``"kernel"`` (shrunken
+    Gaussian RFF kernel mean embedding), or ``"mean"`` (shrunken centroid).
+n_features
+    Number of Fourier features (default ``512`` for ``"hybrid"``, ``256``
+    for ``"kernel"``).
+n_components
+    Principal components kept for ``"hybrid"`` and ``"kernel"`` profiles.
 bandwidth
-    Kernel bandwidth: ``"median"`` (median distance between cells, the
-    standard heuristic), ``"local"`` (distance to the 30th nearest
-    neighbour; sharper, but needs larger clones) or a number.
+    Kernel bandwidth: ``"median"`` (median pairwise distance), ``"local"``
+    (30th-neighbour distance), or a positive number.
 smooth
-    Average each cell with its ``smooth`` nearest cells before profiling
-    (denoises small clones by borrowing strength from their local state).
-    Default: 15 for ``"kernel"``, 0 for ``"mean"``. The coherence test and
-    clonal memory always use unsmoothed cells. The neighbours are exact up
-    to 50,000 cells and found approximately with pynndescent above, where
-    pynndescent 0.6 and 0.7 give slightly different profiles
-    (docs/COMPATIBILITY.md).
+    Average each cell with its ``smooth`` nearest cells before profiling.
+    Default: ``0`` for ``"hybrid"`` and ``"mean"``, ``15`` for ``"kernel"``.
+hybrid_weight
+    Relative variance weight on the multi-scale ORF distributional block vs
+    the exact first-moment block when ``representation="hybrid"`` (default ``0.5``).
 min_cells
-    Clones with fewer cells are not profiled. The default of 2 is **not** a quality filter --
-    Threadfin never filters on reliability -- it is what the clone map is *of*. Singleton clones
-    are 63 to 98 % of clones in the manuscript's 14 BCR datasets, so including them turns the clone
-    embedding back into the cell UMAP it is supposed to summarise. Set 1 to include them.
-    Threadfin does not filter clones on reliability. Profiles are already shrunk: a clone seen in
-    few cells is pulled towards the average profile, so its influence is down-weighted in
-    proportion to how little was seen. A reliability floor on top of that discards the same
-    information twice; in the germinal-centre datasets of the manuscript a floor of 0.5 removes
-    75-100 % of the profiled clones.
+    Clones with fewer cells are not profiled (default ``2``; never filter on
+    reliability).
+n_jobs
+    Parallel threads/processes for optional neighbour smoothing (``-1``: all
+    available cores).
 
 Returns
 -------
-Clone table (one row per profiled clone) with ``n_cells``,
-``reliability`` and, when available, ``donor`` and ``n_contexts``.
+Clone table (one row per profiled clone) with ``n_cells``, ``reliability``,
+``state_spread``, ``bridging_score`` (when nonlinear features are present),
+and, when available, ``donor`` and ``n_contexts``.
 Profiles and model parameters go to ``adata.uns['threadfin']['profiles']``.
+```
+
+### tf.tl.clone_pseudotime
+
+```python
+tf.tl.clone_pseudotime(adata, root_mask, *, basis: 'str' = 'umap', k: 'int' = 15, key_added: 'str' =
+    'geodesic_pseudotime', verbose: 'bool' = True) -> 'pd.Series'
+```
+
+```text
+Compute normalized shortest-path Dijkstra geodesic pseudotime along a clone manifold.
+
+Parameters
+----------
+adata
+    AnnData with computed :func:`threadfin.tl.clone_profiles`.
+root_mask
+    Boolean array/Series aligned to ``clone_table`` (or clone ID / list of
+    root clone IDs) marking the starting biological compartment (e.g.
+    unswitched naive or pure follicular clones). The medoid of the root
+    clones serves as the Dijkstra origin.
+basis
+    Coordinate space for the geodesic k-NN graph: ``"umap"`` (``x, y``),
+    ``"profiles"`` (full 30-D clone profiles), or any FeatureMAP column
+    prefix (e.g. ``"featuremap_gva"``, ``"featuremap_gva_3d"``, ``"featuremap_gex"``).
+k
+    Number of nearest neighbours in the symmetric Euclidean graph.
+key_added
+    Column added to ``clone_table`` (normalized to ``[0, 1]``).
+```
+
+### tf.tl.compare_representations
+
+```python
+tf.tl.compare_representations(adata, target_key: 'str', *, representations: 'Sequence[str]' =
+    ('hybrid', 'kernel', 'mean'), k: 'int' = 15, random_state: 'int' = 0, verbose: 'bool' = True) ->
+    'pd.DataFrame'
+```
+
+```text
+Empirically compare ``hybrid``, ``kernel``, and ``mean`` profiles on a held-out biological target.
+
+Evaluates donor-demeaned leave-one-out k-NN ``R²`` and Spearman ``rho`` on
+identical profiled clones without overwriting the currently stored
+``adata.uns['threadfin']['profiles']``.
 ```
 
 ### tf.tl.define_clones
@@ -1014,10 +1159,11 @@ with ``PYTHONHASHSEED=0``), ``dandelion_subprocess`` (``True`` when Dandelion ra
 ### tf.tl.embed_clones
 
 ```python
-tf.tl.embed_clones(adata, *, n_neighbors: 'int | str' = 'auto', min_dist: 'float | str' = 'auto',
-    spread: 'float' = 1.0, min_reliability: 'float' = 0.0, coherence_target: 'float | str' = 'auto',
-    tune_kwargs: 'dict | None' = None, random_state: 'int' = 0, n_jobs: 'int | None' = 1, verbose:
-    'bool' = True) -> 'pd.DataFrame'
+tf.tl.embed_clones(adata, *, method: 'str' = 'umap', n_components: 'int' = 2, n_neighbors: 'int |
+    str' = 'auto', min_dist: 'float | str' = 'auto', spread: 'float' = 1.0, min_reliability: 'float'
+    = 0.0, coherence_target: 'float | str' = 'auto', tune_kwargs: 'dict | None' = None,
+    featuremap_kwargs: 'dict | None' = None, random_state: 'int' = 0, n_jobs: 'int | None' = 1,
+    verbose: 'bool' = True) -> 'pd.DataFrame'
 ```
 
 ```text
@@ -1034,6 +1180,12 @@ profile space, never on the map.
 
 Parameters
 ----------
+method
+    Clone-map layout backend: ``"umap"`` (default; auto-tuned UMAP),
+    ``"featuremap_gex"`` (FeatureMAP expression-space layout), or
+    ``"featuremap_gva"`` (FeatureMAP variation-anisotropy layout).
+n_components
+    Number of map dimensions (``2`` for UMAP; ``2`` or ``3`` for FeatureMAP).
 n_neighbors, min_dist
     UMAP settings. ``"auto"`` (the default for both) chooses them per dataset with
     :func:`threadfin.tl.tune_clone_map`: a ladder of settings, each laid out with several seeds and
@@ -1048,6 +1200,9 @@ min_reliability
     reproduce an older filtered layout.
 coherence_target, tune_kwargs
     Passed to :func:`threadfin.tl.tune_clone_map` when a setting is ``"auto"``.
+featuremap_kwargs
+    Extra keyword arguments passed to :func:`threadfin.tl.embed_featuremap`
+    when ``method`` is ``"featuremap_gex"`` or ``"featuremap_gva"``.
 random_state
     Seed for the tuner and for the final layout.
 n_jobs
@@ -1056,10 +1211,73 @@ n_jobs
 
 Returns
 -------
-The clone table with ``x`` and ``y`` added. ``adata.uns['threadfin']['profiles']['map_params']``
-records the settings, how they were chosen (``"tuning"``, with the full optimisation history), the
-quality of the final map (``"quality"``: coherence, local and global fidelity) and how many clones
-were laid out.
+The clone table with ``x`` and ``y`` added (plus ``z`` when ``n_components=3``).
+``adata.uns['threadfin']['profiles']['map_params']`` records the settings, how they were chosen
+(``"tuning"``, with the full optimisation history), the quality of the final map (``"quality"``:
+coherence, local and global fidelity) and how many clones were laid out.
+```
+
+### tf.tl.embed_featuremap
+
+```python
+tf.tl.embed_featuremap(adata, *, mode: 'str' = 'gva', n_components: 'int' = 2, n_neighbors: 'int' =
+    35, min_dist: 'float' = 0.3, threshold: 'float' = 0.9, key_prefix: 'str | None' = None,
+    random_state: 'int' = 42, verbose: 'bool' = True) -> 'pd.DataFrame'
+```
+
+```text
+Embed unscaled Threadfin clone profiles with FeatureMAP-GEX or FeatureMAP-GVA (2D or 3D).
+
+Parameters
+----------
+adata
+    AnnData with computed :func:`threadfin.tl.clone_profiles`.
+mode
+    ``"gva"`` (tangent-space variation embedding, ``output_variation=True``,
+    ideal for multi-branch clonal trajectories such as PB vs GC or multi-arm
+    human memory/plasmablast trifurcations) or ``"gex"`` (density-preserving
+    expression embedding, ``output_variation=False``, recommended for compact
+    single-axis spatial tissues).
+n_components
+    ``2`` (standard 2-D layout) or ``3`` (native 3-D layout eliminating 2-D
+    branch crossing).
+n_neighbors, min_dist, threshold
+    FeatureMAP graph and tangent-SVD parameters.
+key_prefix
+    Prefix for stored columns in ``clone_table`` (defaults to
+    ``"featuremap_gva"`` or ``"featuremap_gex"``, with ``"_3d"`` appended
+    when ``n_components == 3``).
+
+Returns
+-------
+DataFrame of clone coordinates indexed by clone ID (also added to
+``adata.uns['threadfin']['profiles']['clone_table']``).
+```
+
+### tf.tl.explain_profiles
+
+```python
+tf.tl.explain_profiles(adata, *, n_axes: 'int' = 3, state_key: 'str | None' = None, layer: 'str |
+    None' = 'log_norm', top_genes: 'int' = 15, exclude_receptor_genes: 'bool' = True, verbose:
+    'bool' = True) -> 'dict'
+```
+
+```text
+Explain the biological meaning of Threadfin's top clone profile axes.
+
+Maps each principal axis of the clone profile matrix directly back to:
+1. **Variance share** explained across clones;
+2. **Linear explainability ``R²``** (5-fold cross-validated Ridge ``R²`` from
+   receptor-blind cell-state embedding coordinates to clone axes, quantifying
+   how transparently the clone space reflects expression coordinates);
+3. **Top positively & negatively driving non-receptor genes** (clone-level
+   Spearman correlation with mean gene expression across each clone's cells);
+4. **Cell-state composition correlations** (when ``state_key`` is given).
+
+Returns
+-------
+dict with keys ``"axis_summary"``, ``"top_genes"``, ``"state_correlations"``,
+and ``"linear_explainability_r2"``.
 ```
 
 ### tf.tl.export_lag
@@ -1416,7 +1634,8 @@ in ``adata.uns['threadfin']['landscape_genes']``.
 ```python
 tf.tl.layout_clone_map(features, *, n_neighbors: 'int', min_dist: 'float', repulsion_strength:
     'float' = 1.0, spread: 'float' = 1.0, coherence_target: 'float | str' = 'auto', tuning:
-    'MapTuning | None' = None, max_retries: 'int' = 4, random_state: 'int' = 0)
+    'MapTuning | None' = None, max_retries: 'int' = 4, random_state: 'int' = 0, n_jobs: 'int | None'
+    = 1)
 ```
 
 ```text
@@ -1511,7 +1730,7 @@ combined permutation p-value over all features (sum of standardised scores).
 
 ```python
 tf.tl.map_quality(features, xy, *, coherence_target: 'float | str' = 'auto', penalty: 'float' = 5.0,
-    random_state: 'int' = 0) -> 'dict'
+    random_state: 'int' = 0, n_jobs: 'int | None' = 1) -> 'dict'
 ```
 
 ```text
@@ -1525,6 +1744,8 @@ xy
     The map, one row per clone in the same order.
 coherence_target, penalty
     As in :func:`tune_clone_map`.
+n_jobs
+    Threads for computing the reference nearest-neighbour graph.
 
 Returns
 -------
@@ -1755,6 +1976,324 @@ needed weaker repulsion), their confirmed scores, every layout scored (``history
 candidates (``candidates``).
 ```
 
+## Spatial V(D)J biology: tf.sp
+
+Spatial clone profiling, zero-shared-spot co-localization, 3-D serial-section persistence, and tissue bridges.
+
+| function | what it does |
+|---|---|
+| [`tf.sp.assign_dominant_clones`](#tfspassign_dominant_clones) | Assign each spatial spot or bead to its single dominant clone (zero spot duplication). |
+| [`tf.sp.prepare_spatial_embedding`](#tfspprepare_spatial_embedding) | Build a receptor-blind expression embedding tailored for spatial V(D)J tissues. |
+| [`tf.sp.spatial_colocalization`](#tfspspatial_colocalization) | Zero-shared-spot physical spatial co-localization test of Threadfin clone profiles. |
+| [`tf.sp.cross_section_persistence`](#tfspcross_section_persistence) | Test 3-D serial-section clonal persistence by fitting Threadfin independently per slice. |
+| [`tf.sp.spatial_bridges`](#tfspspatial_bridges) | Identify multi-compartment spatial bridging clones and compare them with pure clones. |
+| [`tf.sp.run_spatial`](#tfsprun_spatial) | One-call spatial V(D)J clone analysis workflow. |
+
+### tf.sp.assign_dominant_clones
+
+```python
+tf.sp.assign_dominant_clones(adata, receptor_df: 'pd.DataFrame', *, spot_key: 'str' = 'spot_id',
+    clone_key: 'str' = 'clone_id', count_key: 'str | None' = None, agg_cols: 'dict[str, str] | None'
+    = None, out_clone_key: 'str' = 'clone_id', min_spots: 'int' = 1, verbose: 'bool' = True)
+```
+
+```text
+Assign each spatial spot or bead to its single dominant clone (zero spot duplication).
+
+Parameters
+----------
+adata
+    Spatial AnnData (one row per spot or bead; ``obs_names`` match
+    ``receptor_df[spot_key]``).
+receptor_df
+    Long-format receptor molecule/contig/UMI table with columns ``spot_key``
+    and ``clone_key`` (plus optional ``count_key`` for molecule/UMI weights).
+spot_key, clone_key
+    Column names in ``receptor_df`` identifying the spatial barcode and clone.
+count_key
+    Optional numeric column to sum per ``(spot, clone)`` pair; if ``None``,
+    each row counts as 1 molecule/read. Ties are broken deterministically by
+    lexicographic ``clone_key``.
+agg_cols
+    Optional mapping ``{col: agg}`` of additional per-spot receptor columns
+    to summarize for the winning clone (e.g. ``{"shm": "mean", "c_call": "mode"}``).
+out_clone_key
+    ``adata.obs`` column receiving the dominant clone ID (``NaN`` if absent).
+min_spots
+    If ``> 1``, set clones appearing in fewer than ``min_spots`` spots to ``NaN``.
+
+Returns
+-------
+DataFrame indexed by matched spot ID with ``clone_key`` and ``n_molecules``
+(also attached to ``adata.obs`` in place).
+```
+
+### tf.sp.prepare_spatial_embedding
+
+```python
+tf.sp.prepare_spatial_embedding(adata, *, gene_panel: 'Sequence[str] | None' = None, min_panel_umi:
+    'float' = 5.0, counts_layer: 'str | None' = None, n_top_genes: 'int' = 2000, n_comps: 'int' =
+    30, exclude_receptor_genes: 'bool' = True, batch_key: 'str | None' = None, integrate: 'str |
+    None' = None, key_added: 'str' = 'X_threadfin', random_state: 'int' = 0, verbose: 'bool' = True)
+```
+
+```text
+Build a receptor-blind expression embedding tailored for spatial V(D)J tissues.
+
+Two modes cover both multi-cell and near-single-cell spatial assays:
+
+* **Lineage-intrinsic panel mode** (``gene_panel`` provided — recommended
+  for 55-um multi-cell Visium spots): removes all IG/TR genes from
+  ``gene_panel``, computes per-spot panel UMI counts, renormalizes counts
+  *strictly within the panel* (``log1p(1e4 * x / sum_panel)``) so spot-level
+  bystander cell fraction cancels algebraically, standardizes per gene
+  (clipped to ``[-10, 10]``), and projects onto ``n_comps`` PCs via SVD.
+  Spots with panel UMI < ``min_panel_umi`` are flagged in
+  ``adata.obs['threadfin_spatial_valid']`` (and assigned NaN rows in
+  ``obsm[key_added]`` so downstream :func:`threadfin.tl.clone_profiles`
+  cleanly excludes low-signal spots without mutating row order).
+* **Whole-transcriptome receptor-masked mode** (``gene_panel=None`` —
+  recommended for <= 10-um near-single-cell arrays such as Curio Seeker or
+  Visium HD): delegates to :func:`threadfin.pp.prepare_embedding` with all
+  IG and TCR genes stripped.
+```
+
+### tf.sp.spatial_colocalization
+
+```python
+tf.sp.spatial_colocalization(adata, *, coord_keys: 'tuple[str, str]' = ('x_um', 'y_um'),
+    obsm_spatial_key: 'str | None' = None, section_key: 'str | None' = None, axis: 'int | str' = 0,
+    k: 'int' = 10, n_perm: 'int' = 1000, random_state: 'int' = 0, verbose: 'bool' = True) -> 'dict'
+```
+
+```text
+Zero-shared-spot physical spatial co-localization test of Threadfin clone profiles.
+
+For each tissue section independently, finds every clone's ``k`` physically
+nearest *distinct* clones sharing **zero** spots or beads, correlates each
+clone's within-section-demeaned Threadfin score (default: profile PC1) with
+the mean score of its ``k`` non-overlapping physical neighbours, and
+calibrates an exact one-sided upper-tail P value against ``n_perm``
+within-section permutations.
+
+This eliminates spot-sharing circularity and tests whether transcriptionally
+similar clones truly occupy the same physical tissue neighbourhoods without
+spatial coordinates ever entering profile construction.
+```
+
+### tf.sp.cross_section_persistence
+
+```python
+tf.sp.cross_section_persistence(adata, *, section_key: 'str' = 'section', sections: 'tuple[str, str]
+    | None' = None, clone_key: 'str | None' = None, basis: 'str | None' = None, representation:
+    'str' = 'hybrid', min_spots_per_section: 'int' = 2, random_state: 'int' = 0, verbose: 'bool' =
+    True) -> 'dict'
+```
+
+```text
+Test 3-D serial-section clonal persistence by fitting Threadfin independently per slice.
+
+Splits ``adata`` into two serial tissue sections, runs :func:`clone_profiles`
+completely independently on each slice (zero shared spots, zero shared PCA
+or profile fitting), aligns profile PC1 sign via shared-clone correlation,
+and returns Spearman ``rho``, ``p_value``, and per-clone comparison table.
+```
+
+### tf.sp.spatial_bridges
+
+```python
+tf.sp.spatial_bridges(adata, compartment_key: 'str', *, clone_key: 'str | None' = None,
+    min_per_compartment: 'int' = 1, trajectory_key: 'str | None' = None, verbose: 'bool' = True) ->
+    'pd.DataFrame'
+```
+
+```text
+Identify multi-compartment spatial bridging clones and compare them with pure clones.
+
+Classifies every profiled clone into pure single-compartment clones versus
+**bridging clones** (clones with >= ``min_per_compartment`` spots in at least
+two distinct anatomical compartments in ``adata.obs[compartment_key]``),
+summarizes each clone's compartment counts and Threadfin PC1 / trajectory
+position, and attaches ``spatial_compartment_class`` to the clone table.
+```
+
+### tf.sp.run_spatial
+
+```python
+tf.sp.run_spatial(adata, *, receptor_df: 'pd.DataFrame | None' = None, spot_key: 'str' = 'spot_id',
+    clone_key: 'str' = 'clone_id', count_key: 'str | None' = None, section_key: 'str | None' = None,
+    coord_keys: 'tuple[str, str]' = ('x_um', 'y_um'), obsm_spatial_key: 'str | None' = None,
+    gene_panel: 'Sequence[str] | None' = None, min_panel_umi: 'float' = 5.0, compartment_key: 'str |
+    None' = None, basis: 'str | None' = None, representation: 'str' = 'hybrid', embed_method: 'str'
+    = 'umap', n_perm_coherence: 'int' = 300, n_perm_spatial: 'int' = 1000, n_jobs: 'int | None' = 1,
+    random_state: 'int' = 0, verbose: 'bool' = True) -> 'dict'
+```
+
+```text
+One-call spatial V(D)J clone analysis workflow.
+
+Chains dominant-clone assignment (if ``receptor_df`` is provided),
+receptor-blind lineage-intrinsic spatial embedding, clone profiling
+(default ``representation="hybrid"``), section-stratified clonal coherence
+QC, clone embedding (Clone UMAP or FeatureMAP-GEX/GVA), zero-shared-spot
+physical co-localization testing, and optional bridging-clone & 3-D
+serial-section persistence checks.
+```
+
+## Within-clone lineage trees: tf.phylo
+
+Mixed-model lineage heritability and power calibration on mutation trees.
+
+| function | what it does |
+|---|---|
+| [`tf.phylo.lineage_forest`](#tfphylolineage_forest) | Group cells into clone x block units and collect their lineage-tree distances. |
+| [`tf.phylo.lineage_heritability`](#tfphylolineage_heritability) | Estimate and test lineage heritability of cell state inside clones. |
+| [`tf.phylo.lineage_power`](#tfphylolineage_power) | Bias, type I error (``h2 = 0``) and power of :func:`lineage_heritability` on these trees. |
+| [`tf.phylo.simulate_lineage_trait`](#tfphylosimulate_lineage_trait) | A feature with lineage heritability ``h2`` on the forest's real trees. |
+| [`tf.phylo.LineageForest`](#tfphylolineageforest) | Cells placed on per-clone lineage trees, grouped into clone x block units. |
+| [`tf.phylo.LineageHeritability`](#tfphylolineageheritability) | Result of :func:`lineage_heritability` (one row per feature in :attr:`table`). |
+
+### tf.phylo.lineage_forest
+
+```python
+tf.phylo.lineage_forest(clones, pairs, *, blocks=None, depth=None, min_cells: 'int' = 2, max_depth:
+    'float | None' = None) -> 'LineageForest'
+```
+
+```text
+Group cells into clone x block units and collect their lineage-tree distances.
+
+Parameters
+----------
+clones
+    Clone label per data row (length ``n_cells``).
+pairs
+    Long table of within-clone cell pairs with integer row indices ``i``, ``j``, the tree-path
+    distance ``d`` (mutations between the two cells' genotypes) and, optionally, ``shared``
+    (mutations from the root to their common ancestor). Pairs across clones are ignored.
+blocks
+    Sampling block per row. Units are clone x block. Default: one block, i.e. units are whole clones.
+
+    **Use the finest separately processed unit — the library or sort gate, not the animal.** A clone x
+    gate interaction (one clone behaving differently in two sorted gates of the same animal, which
+    physical sorting all but guarantees) is *not* removed by fitting the gate as a fixed effect. On real
+    germinal-centre trees that omitted interaction, with no lineage component present at all, produced
+    h2 = 0.09-0.16 and rejected 49-88% of the time. Blocking by animal when gates are nested inside
+    animals is therefore not a valid test of lineage heritability.
+depth
+    Root-to-tip depth per row. If omitted it is taken from ``pairs`` columns ``depth_i`` and
+    ``depth_j``.
+min_cells
+    Minimum cells for a unit to be kept (at least 2).
+max_depth
+    Drop cells whose depth exceeds this (alignment or assignment artefacts).
+```
+
+### tf.phylo.lineage_heritability
+
+```python
+tf.phylo.lineage_heritability(y, forest: 'LineageForest', *, covariates=None, depth_effect: 'bool' =
+    True, kernel: 'str' = 'exponential', length_scale: 'float' = 2.0, n_perm: 'int' = 999,
+    feature_names=None, random_state: 'int' = 0, verbose: 'bool' = True) -> 'LineageHeritability'
+```
+
+```text
+Estimate and test lineage heritability of cell state inside clones.
+
+Parameters
+----------
+y
+    ``(n_cells,)`` or ``(n_cells, k)`` state features, row-aligned with the data the forest
+    indexes (module scores, principal components, or 0/1 recorded labels). Rows outside the
+    forest are ignored; rows inside must be finite (use :meth:`LineageForest.subset`).
+forest
+    Output of :func:`lineage_forest`.
+covariates
+    Optional ``(n_cells, p)`` cell-level fixed effects (log sequencing depth, quality metrics,
+    one-hot sample indicators...). Clone x block intercepts are always included.
+depth_effect
+    Add the cell's root-to-tip mutation depth as a fixed effect (recommended: it separates "more
+    mutated cells differ" from "relatives resemble each other").
+kernel, length_scale
+    Kinship kernel (``"exponential"``, ``"identical"``, ``"identical_mutated"``, ``"brownian"``)
+    and, for the exponential kernel, its length scale in mutations.
+n_perm
+    Freedman-Lane permutations for the score test (0 to skip).
+
+Returns
+-------
+:class:`LineageHeritability` with, per feature, the REML ``h2`` and its 95% profile interval,
+the boundary likelihood-ratio test, the score statistic and its permutation p-value, and a
+combined permutation p-value over all features (sum of standardised scores).
+```
+
+### tf.phylo.lineage_power
+
+```python
+tf.phylo.lineage_power(forest: 'LineageForest', *, base=None, h2_grid=(0.0, 0.02, 0.05, 0.1, 0.2),
+    n_sim: 'int' = 100, kernel: 'str' = 'exponential', length_scale: 'float' = 2.0, depth_effect:
+    'bool' = True, n_perm: 'int' = 199, alpha: 'float' = 0.05, random_state: 'int' = 0, verbose:
+    'bool' = True) -> 'pd.DataFrame'
+```
+
+```text
+Bias, type I error (``h2 = 0``) and power of :func:`lineage_heritability` on these trees.
+```
+
+### tf.phylo.simulate_lineage_trait
+
+```python
+tf.phylo.simulate_lineage_trait(forest: 'LineageForest', h2: 'float', *, kernel: 'str' =
+    'exponential', length_scale: 'float' = 2.0, base=None, random_state: 'int' = 0) -> 'np.ndarray'
+```
+
+```text
+A feature with lineage heritability ``h2`` on the forest's real trees.
+
+``base`` (one value per row) supplies the non-heritable part: it is permuted within every unit
+(destroying any lineage structure it had) and standardised within units; without ``base`` the
+non-heritable part is Gaussian. Rows outside the forest are NaN.
+```
+
+### tf.phylo.LineageForest
+
+```python
+tf.phylo.LineageForest(n_cells: 'int', units: 'list', dist: 'list', shared: 'list', depth:
+    'np.ndarray', unit_clone: 'list', unit_block: 'list', notes: 'dict' = <factory>) -> None
+```
+
+```text
+Cells placed on per-clone lineage trees, grouped into clone x block units.
+
+Attributes
+----------
+n_cells
+    Number of rows of the data the forest indexes into.
+units
+    One integer array of row indices per unit (all cells of one clone in one block that are
+    placed on the clone's tree); every unit has at least two cells.
+dist
+    Per unit, the matrix of tree-path distances (mutations) between its cells.
+shared
+    Per unit, the matrix of mutations shared from the root to each pair's common ancestor
+    (diagonal = the cell's depth).
+depth
+    Per row, the root-to-tip depth of the cell's genotype (NaN for rows not in the forest).
+unit_clone, unit_block
+    Labels of each unit.
+```
+
+### tf.phylo.LineageHeritability
+
+```python
+tf.phylo.LineageHeritability(table: 'pd.DataFrame', combined_p: 'float', settings: 'dict', forest:
+    'dict') -> None
+```
+
+```text
+Result of :func:`lineage_heritability` (one row per feature in :attr:`table`).
+```
+
 ## Figures: tf.pl
 
 Figures of the analysis take the AnnData it wrote to; figures of test results take the result tables.
@@ -1772,6 +2311,10 @@ Figures of the analysis take the AnnData it wrote to; figures of test results ta
 | [`tf.pl.label_effects`](#tfpllabel_effects) | How much of the difference between clones each label explains. |
 | [`tf.pl.heritability`](#tfplheritability) | Genes ranked by clonal ICC; optional gene sets highlighted (<= 3 sets). |
 | [`tf.pl.overview`](#tfploverview) | Four-panel summary of a :func:`threadfin.run` result. |
+| [`tf.pl.spatial_clones`](#tfplspatial_clones) | Plot spatial V(D)J tissue spots coloured by a clone-level or spot-level variable. |
+| [`tf.pl.spatial_bridges`](#tfplspatial_bridges) | Highlight top multi-compartment bridging clones in physical tissue coordinates. |
+| [`tf.pl.profile_explanation`](#tfplprofile_explanation) | Diverging bar chart of top positively and negatively driving genes for a clone profile axis. |
+| [`tf.pl.trajectory_curve`](#tfpltrajectory_curve) | Plot binned biological dynamics (mean +/- 95% bootstrap CI) along clone geodesic pseudotime. |
 | [`tf.pl.cells`](#tfplcells) | Cells on an embedding coloured by an ``obs`` column (cells without a value in grey). |
 | [`tf.pl.signature_heatmap`](#tfplsignature_heatmap) | Mean expression of gene signatures per group (z-scored across groups). |
 
@@ -1928,6 +2471,59 @@ Four-panel summary of a :func:`threadfin.run` result.
 ``result`` (a :class:`threadfin.ThreadfinResult`; ``result.plot()`` passes itself) draws that run's own clone
 map, programmes, stabilities and composition, also after later :mod:`threadfin.tl` calls changed those stored in
 ``adata``; without it, the figure shows what ``adata`` holds now.
+```
+
+### tf.pl.spatial_clones
+
+```python
+tf.pl.spatial_clones(adata, color: 'str | None' = None, *, coord_keys: 'tuple[str, str]' = ('x_um',
+    'y_um'), obsm_spatial_key: 'str | None' = None, section_key: 'str | None' = None, section: 'str
+    | None' = None, clone_key: 'str | None' = None, spot_size: 'float' = 14.0, invert_y: 'bool' =
+    True, palette: 'dict | None' = None, cmap: 'str' = 'coolwarm', ax=None, save: 'str | None' =
+    None)
+```
+
+```text
+Plot spatial V(D)J tissue spots coloured by a clone-level or spot-level variable.
+
+When ``color`` is omitted, colours spots by their profiled clone's primary
+Threadfin axis (profile PC1), leaving spots without a profiled clone in
+muted grey background.
+```
+
+### tf.pl.spatial_bridges
+
+```python
+tf.pl.spatial_bridges(adata, bridge_table: 'pd.DataFrame', *, coord_keys: 'tuple[str, str]' =
+    ('x_um', 'y_um'), obsm_spatial_key: 'str | None' = None, section_key: 'str | None' = None,
+    section: 'str | None' = None, clone_key: 'str | None' = None, top_n: 'int' = 5, spot_size:
+    'float' = 18.0, invert_y: 'bool' = True, ax=None, save: 'str | None' = None)
+```
+
+```text
+Highlight top multi-compartment bridging clones in physical tissue coordinates.
+```
+
+### tf.pl.profile_explanation
+
+```python
+tf.pl.profile_explanation(explanation: 'dict', *, axis: 'str' = 'PC1', top_n: 'int' = 8, ax=None,
+    save: 'str | None' = None)
+```
+
+```text
+Diverging bar chart of top positively and negatively driving genes for a clone profile axis.
+```
+
+### tf.pl.trajectory_curve
+
+```python
+tf.pl.trajectory_curve(dynamics: 'dict', target: 'str | None' = None, *, palette: 'dict | None' =
+    None, ax=None, save: 'str | None' = None)
+```
+
+```text
+Plot binned biological dynamics (mean +/- 95% bootstrap CI) along clone geodesic pseudotime.
 ```
 
 ### tf.pl.cells

@@ -23,7 +23,7 @@ import scipy.sparse as sp
 from ._utils import ensure_actual, log, require_complete_groups, require_positive_int, scanpy_argument_names
 from .expression import FrozenExpressionModel
 
-__all__ = ["ig_gene_mask", "exclude_ig_genes", "prepare_embedding"]
+__all__ = ["ig_gene_mask", "exclude_ig_genes", "prepare_embedding", "FrozenExpressionModel"]
 
 # V/D/J segments (incl. orphons such as IGKV1OR1-1 and Roman-numeral
 # pseudogenes such as IGHVII-1-1) for human (IGHV1-2) and mouse (Ighv1-72).

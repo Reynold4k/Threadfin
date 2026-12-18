@@ -111,12 +111,18 @@ def _extent(xy: np.ndarray) -> float:
 
 def _coherence(xy: np.ndarray, touch: float = 1.5) -> float:
     """Fraction of clones in the largest piece of the map (single linkage at ``touch * D / sqrt(N)``)."""
+    import scipy.sparse as sp
     from scipy.sparse.csgraph import connected_components
-    from sklearn.neighbors import radius_neighbors_graph
+    from scipy.spatial import cKDTree
 
     n = len(xy)
-    radius = touch * _extent(xy) / np.sqrt(n)
-    graph = radius_neighbors_graph(xy, radius=max(radius, 1e-12), mode="connectivity")
+    radius = max(touch * _extent(xy) / np.sqrt(n), 1e-12)
+    pairs = cKDTree(xy).query_pairs(r=radius, output_type="ndarray")
+    if len(pairs) == 0:
+        return float(1.0 / n)
+    rows = np.concatenate([pairs[:, 0], pairs[:, 1]])
+    cols = np.concatenate([pairs[:, 1], pairs[:, 0]])
+    graph = sp.csr_matrix((np.ones(rows.size, dtype=np.int8), (rows, cols)), shape=(n, n))
     _, labels = connected_components(graph, directed=False)
     return float(np.bincount(labels).max() / n)
 
@@ -132,7 +138,7 @@ class _Reference:
     """Everything about the clone profiles that every layout is compared with, computed once."""
 
     def __init__(self, features: np.ndarray, *, k_max: int, k_local: int = 30, n_pairs: int = 20000,
-                 random_state: int = 0):
+                 random_state: int = 0, n_jobs: int = 1):
         from sklearn.neighbors import NearestNeighbors
 
         self.features = np.ascontiguousarray(features, dtype=np.float32)
@@ -140,7 +146,8 @@ class _Reference:
         self.k_local = int(max(5, min(k_local, n // 4)))
         # exact neighbours, self included as the first column, as UMAP expects them
         k_all = int(min(max(k_max, self.k_local + 1, 16), n - 1))
-        dist, idx = NearestNeighbors(n_neighbors=k_all).fit(self.features).kneighbors(self.features)
+        nj = int(n_jobs) if n_jobs and n_jobs != 0 else 1
+        dist, idx = NearestNeighbors(n_neighbors=k_all, n_jobs=nj).fit(self.features).kneighbors(self.features)
         self.knn_dist, self.knn_idx = dist.astype(np.float32), idx.astype(np.int64)
         self.local_idx = _without_self(self.knn_idx, self.k_local)
         rng = np.random.default_rng(random_state)
@@ -177,11 +184,12 @@ class _Reference:
             return model.fit_transform(self.features)
 
     def quality(self, xy: np.ndarray, target: float, penalty: float) -> dict:
+        from scipy.spatial import cKDTree
         from scipy.stats import spearmanr
-        from sklearn.neighbors import NearestNeighbors
 
         k = self.k_local
-        near = _without_self(NearestNeighbors(n_neighbors=k + 1).fit(xy).kneighbors(xy, return_distance=False), k)
+        _, idx_xy = cKDTree(xy).query(xy, k=k + 1)
+        near = _without_self(idx_xy, k)
         local = float((near[:, :, None] == self.local_idx[:, None, :]).any(axis=2).mean())
         i, j = self.pairs
         glob = float(spearmanr(self.profile_dist, np.linalg.norm(xy[i] - xy[j], axis=1)).statistic)
@@ -201,7 +209,7 @@ def _target(ref: _Reference, coherence_target) -> float:
 
 
 def map_quality(features, xy, *, coherence_target: float | str = "auto", penalty: float = 5.0,
-                random_state: int = 0) -> dict:
+                random_state: int = 0, n_jobs: int | None = 1) -> dict:
     """Score a clone map: coherence, local and global fidelity, and the tuner's combined score.
 
     Parameters
@@ -212,6 +220,8 @@ def map_quality(features, xy, *, coherence_target: float | str = "auto", penalty
         The map, one row per clone in the same order.
     coherence_target, penalty
         As in :func:`tune_clone_map`.
+    n_jobs
+        Threads for computing the reference nearest-neighbour graph.
 
     Returns
     -------
@@ -225,7 +235,7 @@ def map_quality(features, xy, *, coherence_target: float | str = "auto", penalty
         raise ValueError("features and xy must have one row per clone, in the same order.")
     if feats.shape[0] < 15:
         raise ValueError(f"Need at least 15 clones to score a clone map, got {feats.shape[0]}.")
-    ref = _Reference(feats, k_max=31, random_state=random_state)
+    ref = _Reference(feats, k_max=31, random_state=random_state, n_jobs=resolve_n_jobs(n_jobs))
     target = _target(ref, coherence_target)
     return ref.quality(xy, target, penalty) | {"coherence_target": target}
 
@@ -579,9 +589,9 @@ def tune_clone_map(
     k_lo = N_NEIGHBORS_RANGE[0]
     k_cap = int(max(k_lo, min(N_NEIGHBORS_RANGE[1], n - 1, n // 2 if n >= 30 else n - 1)))
 
-    ref = _Reference(feats, k_max=k_cap, random_state=int(rng.integers(2**31 - 1)))
-    target = _target(ref, coherence_target)
     n_jobs = resolve_n_jobs(n_jobs)
+    ref = _Reference(feats, k_max=k_cap, random_state=int(rng.integers(2**31 - 1)), n_jobs=n_jobs)
+    target = _target(ref, coherence_target)
     search = _Search(ref, target, penalty, spread, search_epochs, n_jobs)
     k_fixed = int(np.clip(round(n_neighbors / scale), k_lo, k_cap)) if not tune_k else None
     log(f"choosing clone-map settings ({method}) on {n:,} clones"
@@ -643,7 +653,7 @@ def tune_clone_map(
         # a setting that holds together on the subset need not do so on every clone: the best settings are
         # confirmed again on the full data, with neighbour counts scaled up, before one is chosen
         full_ref = _Reference(feats_all, k_max=min(N_NEIGHBORS_RANGE[1], n_all - 1),
-                              random_state=int(rng.integers(2**31 - 1)))
+                              random_state=int(rng.integers(2**31 - 1)), n_jobs=n_jobs)
         full_target = _target(full_ref, coherence_target)
         full = _Search(full_ref, full_target, penalty, spread, search_epochs, n_jobs)
         ranked = table.sort_values(["coherence", "smoothed"], ascending=False)
@@ -700,7 +710,7 @@ def tune_clone_map(
 
 def layout_clone_map(features, *, n_neighbors: int, min_dist: float, repulsion_strength: float = 1.0,
                      spread: float = 1.0, coherence_target: float | str = "auto", tuning: MapTuning | None = None,
-                     max_retries: int = 4, random_state: int = 0):
+                     max_retries: int = 4, random_state: int = 0, n_jobs: int | None = 1):
     """Lay the clones out at given settings, at UMAP's default number of epochs, and check the result.
 
     When the settings came from :func:`tune_clone_map` (``tuning``) and this layout falls short of the
@@ -719,7 +729,9 @@ def layout_clone_map(features, *, n_neighbors: int, min_dist: float, repulsion_s
 
     feats = np.asarray(features, dtype=float)
     n = feats.shape[0]
-    target = tuning.coherence_target if tuning is not None else coherence_target
+    target_arg = tuning.coherence_target if tuning is not None else coherence_target
+    ref = _Reference(feats, k_max=31, random_state=0, n_jobs=resolve_n_jobs(n_jobs))
+    target_val = _target(ref, target_arg)
 
     def run(k, md, rep, seed):
         with warnings.catch_warnings():
@@ -727,7 +739,7 @@ def layout_clone_map(features, *, n_neighbors: int, min_dist: float, repulsion_s
             xy = umap.UMAP(n_neighbors=int(min(k, n - 1)), min_dist=float(md), spread=spread,
                            repulsion_strength=float(rep), random_state=int(seed),
                            **umap_layout_options()).fit_transform(feats)
-        return xy, map_quality(feats, xy, coherence_target=target)
+        return xy, ref.quality(xy, target_val, 5.0) | {"coherence_target": target_val}
 
     setting = (int(n_neighbors), float(min_dist), float(repulsion_strength), int(random_state))
     xy, quality = run(*setting)

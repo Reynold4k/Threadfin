@@ -1,5 +1,20 @@
 # Verified compatibility
 
+> For quick installation commands see [Installation](install.md); for common troubleshooting see [FAQ](faq.md).
+
+## Quick summary (common environment questions)
+
+| Topic | Behaviour in Threadfin 4.7.0 |
+|---|---|
+| **Python & OS** | Python 3.10–3.14 on Linux, macOS and Windows; no GPU or R needed. |
+| **Dandelion (`threadfin[dandelion]`)** | Installs `sc-dandelion<1` (validated on `0.5.7`; Dandelion `1.x` merges clones differently). Always runs under `PYTHONHASHSEED=0` (via a ~2 s helper process if your session used another seed) so clone calls are identical every run. On Python 3.13–3.14 with `matplotlib>=3.9`, `import threadfin` before `import dandelion` (restores `matplotlib.cm.get_cmap`). |
+| **`pynndescent` / `umap-learn` / `scanpy`** | On Python 3.12+ without the Dandelion extra (and 3.13+ with it), pip installs `pynndescent 0.7` and `umap-learn 0.6` alongside `scanpy>=1.12.5`. Below 50,000 cells / 4,096 clones results match `pynndescent 0.6`; above that size approximate neighbours shift profiles slightly (r ≥ 0.999) with unchanged coherence and clonal memory. |
+| **Exact manuscript reproduction** | Use Python 3.11 with [`docs/tutorials/requirements-lock.txt`](tutorials/requirements-lock.txt) (or `pip install "pynndescent<0.7"`). |
+| **BLAS threads (`OMP_NUM_THREADS`)** | `n_jobs` never changes results. Changing BLAS thread count shifts `prepare_embedding` at floating-point precision (ICC / memory / R² agree to `1e-6`, but UMAP tuning or programme stabilities can shift slightly). Keep the thread count fixed across runs that must match byte-for-byte. |
+| **Jupyter notebooks** | Put `%matplotlib inline` in cell 1 (needed with `matplotlib<3.9` so the first plot renders in place). `TqdmWarning: IProgress not found` from `umap-learn` is harmless (`pip install ipywidgets` hides it). |
+
+---
+
 ## Version 4.7.0 — 16 November 2026
 
 * **Why this version.** Versions 4.5.3–4.6.2 held every installation at pynndescent < 0.7, because Scanpy 1.11
@@ -450,7 +465,7 @@ The separate current-development-environment suite also passed all 198 tests.
 The Python 3.12 expected failure remains the legacy-v3 repeatability check,
 not a passing test or a new state-density failure. Scientific warnings were
 retained (33–37 per installed suite).
-See [the 4.1.0 verification record](compatibility_results_2026-10-09.json)
+See [the 4.1.0 verification record](archive/compatibility_results_2026-10-09.json)
 for hashes, dependencies and every stage exit code.
 
 ## Historical check — 6 October 2026
@@ -480,7 +495,7 @@ independent UMAP and graph/Leiden random seeds. The optional
 embedding graph is tested alongside unchanged default distance partitions.
 
 Exact dependency versions, the tested wheel's SHA-256 and stage exit codes are
-in [the verification record](compatibility_results_2026-10-06.json). The same
+in [the verification record](archive/compatibility_results_2026-10-06.json). The same
 tests, optional sequence dependencies and simulated quick start are covered
 by the repository's Python 3.10/3.11/3.12 GitHub Actions matrix.
 
@@ -493,7 +508,7 @@ cell-by-feature embeddings and non-negative counts. Requested test columns
 are not silently skipped. PCA dimensions are capped to the selected matrix
 size. Errors are in English and include concrete correction steps.
 
-See the [troubleshooting table of Tutorial 2](tutorials/02_your_data.md#9-troubleshooting) for examples. Missing measured
+See the [FAQ and troubleshooting guide](faq.md) and [Reading Your Data pitfalls table](reading_data.md#4-common-barcode--column-pitfalls-and-1-line-fixes) for examples. Missing measured
 state, probe or time labels remain missing observations; they are not filled
 as negative measurements.
 

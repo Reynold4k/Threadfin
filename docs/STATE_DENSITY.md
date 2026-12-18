@@ -1,5 +1,7 @@
 # Optional reference-based state distributions
 
+> See [Tutorial 06 §4](tutorials/06_time_tissue_and_evolution.md#4-frozen-reference-transfer-across-cohorts-and-assays) for a quick hands-on walkthrough of `FrozenExpressionModel` and `StateDensityModel`.
+
 This API adds a sampling-aware description of clone composition. Existing
 mean/kernel profiles and the default run pipeline are unchanged. It is an
 opt-in analysis, not a replacement selected because it won every benchmark.

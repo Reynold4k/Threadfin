@@ -58,7 +58,7 @@ DEFAULT_RESOLUTIONS = (0.2, 0.4, 0.6, 0.8, 1.0, 1.4, 2.0)
 # --------------------------------------------------------------------------- graph + Leiden
 
 
-def knn_graph(features: np.ndarray, n_neighbors: int = 15, reliability: np.ndarray | None = None):
+def knn_graph(features: np.ndarray, n_neighbors: int = 15, reliability: np.ndarray | None = None, n_jobs: int = 1):
     """Weighted undirected kNN graph (igraph) with self-tuned Gaussian weights.
 
     ``reliability`` scales every edge by ``sqrt(rel_i * rel_j)``, so a clone seen in few cells still
@@ -73,7 +73,8 @@ def knn_graph(features: np.ndarray, n_neighbors: int = 15, reliability: np.ndarr
     k = int(min(n_neighbors, n - 1))
     if k < 1:
         raise ValueError("Need at least two clones to build a graph.")
-    dist, idx = NearestNeighbors(n_neighbors=k + 1).fit(features).kneighbors(features)
+    nj = int(n_jobs) if n_jobs and n_jobs != 0 else 1
+    dist, idx = NearestNeighbors(n_neighbors=k + 1, n_jobs=nj).fit(features).kneighbors(features)
     dist, idx = dist[:, 1:], idx[:, 1:]  # drop self
     sigma = np.maximum(dist[:, -1:], 1e-12)  # distance to the k-th neighbour
     w = np.exp(-(dist**2) / sigma**2)
@@ -145,6 +146,17 @@ def jaccard_match(ref: np.ndarray, other: np.ndarray) -> tuple[np.ndarray, np.nd
 # --------------------------------------------------------------------------- split test
 
 
+def _first_pc_dir(xc: np.ndarray) -> np.ndarray:
+    """Principal direction of centred matrix ``xc`` (eigh on p x p covariance is 15-30x faster than SVD when n > p)."""
+    n, p = xc.shape
+    if n >= p:
+        cov = xc.T @ xc
+        _, evecs = np.linalg.eigh(cov)
+        return evecs[:, -1]
+    _, _, vt = np.linalg.svd(xc, full_matrices=False)
+    return vt[0]
+
+
 def _two_means_index(x: np.ndarray, rng, extra_split=None, n_random: int = 2, n_iter: int = 30) -> float:
     """Smallest 2-means cluster index (within / total sum of squares) over a few starts.
 
@@ -155,8 +167,8 @@ def _two_means_index(x: np.ndarray, rng, extra_split=None, n_random: int = 2, n_
     tss = float(np.einsum("ij,ij->", xc, xc))
     if xc.shape[0] < 3 or tss <= 0:
         return 1.0
-    _, _, vt = np.linalg.svd(xc, full_matrices=False)
-    starts = [xc @ vt[0] > 0]
+    v0 = _first_pc_dir(xc)
+    starts = [xc @ v0 > 0]
     for _ in range(n_random):
         a, b = rng.choice(xc.shape[0], size=2, replace=False)
         starts.append(((xc - xc[a]) ** 2).sum(1) < ((xc - xc[b]) ** 2).sum(1))
@@ -185,8 +197,8 @@ def _two_means_labels(x: np.ndarray, rng, extra_split=None, n_random: int = 2, n
     tss = float(np.einsum("ij,ij->", xc, xc))
     if xc.shape[0] < 3 or tss <= 0:
         return None
-    _, _, vt = np.linalg.svd(xc, full_matrices=False)
-    starts = [xc @ vt[0] > 0]
+    v0 = _first_pc_dir(xc)
+    starts = [xc @ v0 > 0]
     for _ in range(n_random):
         a, b = rng.choice(xc.shape[0], size=2, replace=False)
         starts.append(((xc - xc[a]) ** 2).sum(1) < ((xc - xc[b]) ** 2).sum(1))
@@ -352,12 +364,15 @@ def _bootstrap_features(model, adata, eligible_codes, n_boot, rng):
 def embed_clones(
     adata,
     *,
+    method: str = "umap",
+    n_components: int = 2,
     n_neighbors: int | str = "auto",
     min_dist: float | str = "auto",
     spread: float = 1.0,
     min_reliability: float = 0.0,
     coherence_target: float | str = "auto",
     tune_kwargs: dict | None = None,
+    featuremap_kwargs: dict | None = None,
     random_state: int = 0,
     n_jobs: int | None = 1,
     verbose: bool = True,
@@ -375,6 +390,12 @@ def embed_clones(
 
     Parameters
     ----------
+    method
+        Clone-map layout backend: ``"umap"`` (default; auto-tuned UMAP),
+        ``"featuremap_gex"`` (FeatureMAP expression-space layout), or
+        ``"featuremap_gva"`` (FeatureMAP variation-anisotropy layout).
+    n_components
+        Number of map dimensions (``2`` for UMAP; ``2`` or ``3`` for FeatureMAP).
     n_neighbors, min_dist
         UMAP settings. ``"auto"`` (the default for both) chooses them per dataset with
         :func:`threadfin.tl.tune_clone_map`: a ladder of settings, each laid out with several seeds and
@@ -389,6 +410,9 @@ def embed_clones(
         reproduce an older filtered layout.
     coherence_target, tune_kwargs
         Passed to :func:`threadfin.tl.tune_clone_map` when a setting is ``"auto"``.
+    featuremap_kwargs
+        Extra keyword arguments passed to :func:`threadfin.tl.embed_featuremap`
+        when ``method`` is ``"featuremap_gex"`` or ``"featuremap_gva"``.
     random_state
         Seed for the tuner and for the final layout.
     n_jobs
@@ -397,11 +421,35 @@ def embed_clones(
 
     Returns
     -------
-    The clone table with ``x`` and ``y`` added. ``adata.uns['threadfin']['profiles']['map_params']``
-    records the settings, how they were chosen (``"tuning"``, with the full optimisation history), the
-    quality of the final map (``"quality"``: coherence, local and global fidelity) and how many clones
-    were laid out.
+    The clone table with ``x`` and ``y`` added (plus ``z`` when ``n_components=3``).
+    ``adata.uns['threadfin']['profiles']['map_params']`` records the settings, how they were chosen
+    (``"tuning"``, with the full optimisation history), the quality of the final map (``"quality"``:
+    coherence, local and global fidelity) and how many clones were laid out.
     """
+    method_norm = str(method).lower()
+    if method_norm in {"featuremap_gex", "featuremap_gva"}:
+        from .trajectory import embed_featuremap
+
+        fm_mode = "gex" if method_norm == "featuremap_gex" else "gva"
+        fm_kw = dict(featuremap_kwargs or {})
+        if isinstance(n_neighbors, (int, np.integer)) and "n_neighbors" not in fm_kw:
+            fm_kw["n_neighbors"] = int(n_neighbors)
+        if not isinstance(min_dist, str) and "min_dist" not in fm_kw:
+            fm_kw["min_dist"] = float(min_dist)
+        return embed_featuremap(
+            adata,
+            method=fm_mode,
+            n_components=int(n_components),
+            min_reliability=min_reliability,
+            random_state=random_state,
+            verbose=verbose,
+            **fm_kw,
+        )
+    if method_norm != "umap":
+        raise ValueError(f"method must be 'umap', 'featuremap_gex', or 'featuremap_gva', got {method!r}.")
+    if int(n_components) != 2:
+        raise ValueError("UMAP clone maps use n_components=2; use method='featuremap_gva' for 3D maps.")
+
     from .maptune import layout_clone_map, tune_clone_map
 
     prof = get_profiles(adata)
@@ -424,7 +472,7 @@ def embed_clones(
 
     xy, quality, setting, attempts = layout_clone_map(
         feats, n_neighbors=n_neighbors, min_dist=min_dist, repulsion_strength=repulsion, spread=spread,
-        coherence_target=coherence_target, tuning=tuning, random_state=random_state)
+        coherence_target=coherence_target, tuning=tuning, random_state=random_state, n_jobs=n_jobs)
     n_neighbors, min_dist, repulsion, layout_seed = setting
     table["x"], table["y"] = np.nan, np.nan
     table.loc[use, "x"], table.loc[use, "y"] = xy[:, 0], xy[:, 1]
@@ -546,9 +594,12 @@ def find_programmes(
              f"only {eligible.size} clones reach reliability {min_reliability} (need {min_clones}); too few "
              "expanded clones to define programmes. Report the coherence test only, or lower min_reliability.")
         )
+    from .maptune import resolve_n_jobs
+
+    nj = resolve_n_jobs(n_jobs)
     feats = feats_all.loc[eligible].to_numpy()
     rel = table.loc[eligible, "reliability"].to_numpy() if weight_by_reliability else None
-    graph = knn_graph(feats, n_neighbors, rel)
+    graph = knn_graph(feats, n_neighbors, rel, n_jobs=nj) if nj > 1 else knn_graph(feats, n_neighbors, rel)
 
     auto = isinstance(resolution, str)
     if auto and resolution != "auto":
@@ -565,14 +616,20 @@ def find_programmes(
         code_of = {str(c): i for i, c in enumerate(model.clone_index.astype(str))}
         eligible_codes = np.array([code_of[c] for c in eligible], dtype=np.int64)
         boot_feats = _bootstrap_features(model, adata, eligible_codes, n_boot, rng)
-        boot_graphs = [knn_graph(f, n_neighbors, rel) for f in boot_feats]
+        if nj > 1 and len(boot_feats) > 1:
+            from joblib import delayed
+            from ._utils import parallel
+
+            boot_graphs = parallel(min(nj, len(boot_feats)))(
+                delayed(knn_graph)(f, n_neighbors, rel, 1) for f in boot_feats
+            )
+        else:
+            boot_graphs = [knn_graph(f, n_neighbors, rel, nj) for f in boot_feats]
 
     # every Leiden partition of the scan (reference and bootstrap graphs at every resolution), computed once
-    from .maptune import resolve_n_jobs
-
     tasks = [(graph, res, random_state) for res in res_grid]
     tasks += [(bg, res, random_state + b + 1) for res in res_grid for b, bg in enumerate(boot_graphs)]
-    parts = iter(_leiden_many(tasks, resolve_n_jobs(n_jobs)))
+    parts = iter(_leiden_many(tasks, nj))
     ref_part = {res: next(parts) for res in res_grid}
     boot_part = {(res, b): next(parts) for res in res_grid for b in range(len(boot_graphs))}
 
@@ -633,12 +690,30 @@ def find_programmes(
         ref, split_tests = _merge_by_split_test(feats, ref, alpha, n_null, rng, split_null)
         if boot_graphs:
             # stability of the final programmes: repeat Leiden *and* the split test in every bootstrap
+            # Pre-draw deterministic per-bootstrap seeds so results are identical for any n_jobs!
+            boot_seeds = [int(rng.integers(2**31 - 1)) for _ in range(len(boot_feats))]
+            n_null_boot = max(n_null // 4, 20)
+            if nj > 1 and len(boot_feats) > 1:
+                from joblib import delayed
+                from ._utils import parallel
+
+                def _boot_split_one(bf_sub, bl_sub, sd):
+                    bl_m, _ = _merge_by_split_test(bf_sub, bl_sub, alpha, n_null_boot, np.random.default_rng(sd), split_null)
+                    return jaccard_match(ref, bl_m)
+
+                boot_res = parallel(min(nj, len(boot_feats)))(
+                    delayed(_boot_split_one)(bf[keep_mask], boot_part[(chosen, b)][keep_mask], boot_seeds[b])
+                    for b, bf in enumerate(boot_feats)
+                )
+            else:
+                boot_res = []
+                for b, bf in enumerate(boot_feats):
+                    bl = boot_part[(chosen, b)][keep_mask]
+                    bl, _ = _merge_by_split_test(bf[keep_mask], bl, alpha, n_null_boot, np.random.default_rng(boot_seeds[b]), split_null)
+                    boot_res.append(jaccard_match(ref, bl))
             jac_mean = np.zeros(int(ref.max()) + 1)
             agree = np.zeros(ref.size)
-            for b, bf in enumerate(boot_feats):
-                bl = boot_part[(chosen, b)][keep_mask]
-                bl, _ = _merge_by_split_test(bf[keep_mask], bl, alpha, max(n_null // 4, 20), rng, split_null)
-                jac, ok = jaccard_match(ref, bl)
+            for jac, ok in boot_res:
                 jac_mean += jac
                 agree += ok
             jac_mean /= len(boot_graphs)
