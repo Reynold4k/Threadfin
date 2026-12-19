@@ -25,7 +25,7 @@ Paired single-cell or spatial RNA + V(D)J sequencing tells you two things for ev
 **Threadfin `v1.0.0`** puts **every clone with ≥ 2 cells** at the centre of representation, visualization, biological attribution, and statistical testing inside the `AnnData` / `Scanpy` ecosystem:
 
 - **Receptor-blind & bystander-clean embeddings (`tf.pp`, `tf.sp.prepare_spatial_embedding`)**: automatically strips all immunoglobulin (`IG*`) and TCR (`TR*`) genes before PCA—and on spatial spots renormalizes strictly within lineage-intrinsic non-receptor panels so stromal bystander dilution disappears.
-- **Hybrid empirical-Bayes clone profiles (`tf.tl.clone_profiles`, default `representation="hybrid"`)**: combines exact shrunk cell-state centroids with **multi-scale Orthogonal Random Fourier Features (ORF)** relative to each cell's sampling context, stabilized by empirical-Bayes BLUP shrinkage. Retains **100% of clones ≥ 2 cells**, separates real bimodal bridging clones (`state_spread` & `bridging_score`), runs in **~1 second median** (**3–40× faster** than earlier releases; **61–2,400× faster** than competing tools), and achieves **0.998 seed stability**.
+- **Hybrid empirical-Bayes clone profiles (`tf.tl.clone_profiles`, default `representation="hybrid"`)**: combines exact context-centred coordinates with **multi-scale Gaussian Orthogonal Random Fourier Features (ORF)** under two-way adaptive empirical-Bayes BLUP shrinkage. Retains **100% of clones ≥ 2 cells**, separates real bimodal bridging clones (`state_spread` & `bridging_score`), runs in **1.07 s median** (**61–2,400× faster** than competing tools), and achieves **0.998 seed stability**.
 - **Open-box interpretability & branching trajectories (`tf.tl.explain_profiles`, `tf.tl.embed_clones`, `tf.tl.clone_pseudotime`)**: directly maps every clone axis back to non-IG driving genes and cell states (**> 92% linear explainability `R²`**), computes size-controlled clonal entropy (`tf.tl.clone_diversity`), and resolves branching differentiation paths with auto-tuned Clone UMAP and 2-D/3-D **FeatureMAP-GVA**.
 - **First-class Spatial V(D)J biology (`tf.sp.run_spatial`)**: resolves dominant clones per spot, reconstructs H&E tissue microanatomy blind to spatial coordinates, validates physical organization via a **zero-shared-spot spatial co-localization test**, tracks **3-D serial-section clonal persistence**, and pinpoints **multi-compartment bridging clones**.
 - **Honest sampling-aware statistics (`tf.tl.clonal_coherence`, `tf.tl.profile_association`, `tf.tl.find_programmes`)**: permutes clone labels strictly within libraries/sections (`strata_key`) and donor × clone-size bins, maintaining calibrated false-positive rates (`~0.06` vs `1.00` for cell-level tests).
@@ -176,18 +176,19 @@ tf.pl.spatial_bridges(adata_sp, sp_res["bridges"], section_key="section", top_n=
 
 Evaluated head-to-head across **20 real public cohorts** (14 scBCR datasets, 184k human CD8⁺ T-cell 50-pMHC + CITE-seq, 2 LARRY lineage-barcoded haematopoiesis datasets, and 3 real Spatial V(D)J tissues; **101 held-out non-RNA biological targets**):
 
-| Method | Clean Runs | Clone Coverage (`≥2` cells) | Median Runtime (Max) | 101-Target Mean `R²` (`med ρ`) | Linear Explainability `R²` | Spatial 10-µm Co-loc `ρ` | Seed Stability `ρ` |
+| Method | Clean Runs | Clone Coverage (`≥2` cells) | Median Runtime (Max) | 101-Target Mean `R²` (`med ρ`) | Linear Explainability `R²` | Half Top-1 Re-ID | Spatial 10-µm Co-loc `ρ` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`Threadfin v1.0.0` (`hybrid`)** | **20 / 20** | **100%** | **1.07 s** (8.1 s) | **0.208 (`0.398`)** | **0.923** | **0.373** | **0.998** |
-| `Threadfin v4.7.0` (`kernel`) | 20 / 20 | 100% | 3.54 s (40.7 s) | 0.191 (`0.373`) | 0.908 | 0.305 | 0.984 |
-| `clone2vec` (`min_size=2`) | 19 / 19 | 100% | 61.0 s (640 s) | 0.165 (`0.303`) | 0.725 | 0.109 | — |
-| `clone2vec` (`min_size=3` def.) | 20 / 20 | 44.7% | 52.1 s (333 s) | 0.125 (`0.252`) | 0.777 | 0.064 | — |
-| `Clonotrace 1.2.1` (`min2`) | 16 / 17 | 63.6% | 908 s (**101 h**) | 0.090 (`0.212`) | **0.000** *(no coords)* | 0.071 | — |
-| `Clonotrace 1.2.1` (`min10` def.) | 11 / 13 | **8.7%** | 2,614 s (**28.8 h**) | 0.026 (`0.118`) | **0.000** *(no coords)* | −0.539 | — |
-| `Benisse` (`min2`, BCR only) | 8 / 8 | 100% | 83.7 s (660 s) | −0.095 (`0.068`) | **0.000** *(no coords)* | N/A | — |
+| **`Threadfin` (`v1.0.0`)** | **20 / 20** | **100%** | **1.07 s** (`8.1 s`) | **0.208 (`0.398`)** | **0.923** | **59.2%** | **+0.373** |
+| `Mean PCA` | 20 / 20 | 100% | 0.002 s (`0.02 s`) | 0.198 (`0.364`) | 1.000 | 65.0% | +0.154 |
+| `CoNGA` (medoid) | 20 / 20 | 100% | 0.28 s (`2.97 s`) | 0.152 (`0.307`) | 0.755 | 55.3% | +0.063 |
+| `clone2vec` (`min2`) | 20 / 20 | 100% | 64.8 s (`10.7 m`) | 0.177 (`0.310`) | 0.746 | 46.2% | +0.109 |
+| `clone2vec` (`min3` def.) | 20 / 20 | 44.7% | 52.1 s (`5.6 m`) | 0.125 (`0.252`) | 0.777 | 48.7% | +0.064 |
+| `Clonotrace 1.2.1` (`min2`) | 16 / 17 | 63.6% | 15.1 m (**101 h**) | 0.090 (`0.212`) | **0.000** *(no coords)* | — | +0.071 |
+| `Clonotrace 1.2.1` (`min10` def.) | 11 / 14 | **8.6%** | 43.6 m (**28.8 h**) | 0.026 (`0.117`) | **0.000** *(no coords)* | — | −0.539 |
+| `Benisse` (`min2`, BCR only) | 8 / 8 | 100% | 1.4 m (`11.0 m`) | −0.095 (`0.068`) | **0.000** *(no coords)* | — | N/A |
 
-- **Real multi-compartment bridging clones (zero simulated data)**: `Threadfin v1.0.0` native `bridging_score` detected real Follicle+Extrafollicular bridging clones in human tonsil spatial V(D)J (**AUROC `0.876`** vs `0.581` `clone2vec`, `0.560` `mean_pca`), real GC+ASC bridging clones in mouse gut (**AUROC `0.916`** vs `0.735` `clone2vec`), and real multi-compartment clones in human vaccine LN (**AUROC `0.921`** `+size`).
-- **Calibrated null testing**: across 10 real multi-sample scBCR & spatial cohorts, Threadfin's within-sample permutation test held mean FPR at **`0.065`** (`0.00 / 0.00 / 0.05` on spatial tissues) versus **`1.00`** false-positive rate for cell-level ANOVA on 7/10 cohorts.
+- **Real multi-compartment bridging clones (zero simulated data, features only without clone-size input)**: `Threadfin` detected real Follicle+Extrafollicular bridging clones in human tonsil spatial V(D)J (**AUROC `0.843`**, scalar `bridging_score` **`0.876`** vs `0.581` `clone2vec`, `0.560` `Mean PCA`), real GC+ASC bridging clones in mouse gut (**AUROC `0.942`**, `bridging_score` **`0.916`** vs `0.735` `clone2vec`), and real multi-compartment clones in human vaccine LN (**AUROC `0.959`** vs `0.822` `clone2vec`).
+- **Calibrated null testing**: across 10 real multi-sample scBCR & spatial cohorts, Threadfin's within-sample permutation test held mean FPR at **`0.065`** (`0.00 / 0.00 / 0.05` on spatial tissues) versus **`1.00`** false-positive rate for cell-level ANOVA on 7/10 cohorts (mean `0.770`).
 
 See **[docs/benchmarks.md](docs/benchmarks.md)** for full tables, multi-core scaling curves, and biological validation results across all 19 scBCR cohorts, 184k CD8⁺ T cells, and 3 spatial V(D)J platforms.
 
